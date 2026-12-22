@@ -1,0 +1,26 @@
+const express = require('express');
+const { HttpError, toHttpError } = require('./errors');
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json());
+
+app.use('/api', require('./routes/catalog'));
+app.use('/api/rooms', require('./routes/rooms'));
+app.use('/api/bookings', require('./routes/bookings'));
+app.use('/api/recurrence-series', require('./routes/recurrence'));
+app.use('/api/blackouts', require('./routes/blackouts'));
+
+app.use((req) => {
+  throw new HttpError(404, 'ไม่พบ endpoint ที่เรียก', { method: req.method, path: req.path });
+});
+
+// Express รู้จัก error handler จากการมีพารามิเตอร์ครบ 4 ตัว
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const httpError = toHttpError(err);
+  if (httpError.status >= 500) console.error(err);
+  res.status(httpError.status).json({ error: httpError.message, details: httpError.details });
+});
+
+module.exports = app;

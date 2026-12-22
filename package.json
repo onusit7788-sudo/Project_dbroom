@@ -1,0 +1,19 @@
+{
+  "name": "room-booking-api",
+  "version": "1.0.0",
+  "description": "REST API สำหรับระบบจองห้องประชุม (room_booking_db)",
+  "private": true,
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/api.test.js"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  }
+}
