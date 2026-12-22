@@ -77,28 +77,16 @@ CONFIRMED --ปิดการจอง--> COMPLETED
 | [PostgreSQL](https://www.postgresql.org/download/) | 14 ขึ้นไป | ฐานข้อมูล **จำรหัสผ่านของ `postgres` ที่ตั้งตอนติดตั้งไว้** |
 | [Postman](https://www.postman.com/downloads/) | ใดก็ได้ | ทดลองเรียก API (ไม่บังคับ) |
 
-### 2.2 สร้างฐานข้อมูล
-
-เปิด PowerShell ในโฟลเดอร์โปรเจกต์ (โฟลเดอร์ที่มีไฟล์ `package.json`)
+### 2.2 ติดตั้งและตั้งค่า
 
 ```powershell
-# ให้เรียกคำสั่งของ PostgreSQL ได้ใน terminal นี้ (เปลี่ยน 18 เป็นรุ่นที่ติดตั้ง)
-$env:Path += ";C:\Program Files\PostgreSQL\18\bin"
-
-createdb -U postgres -E UTF8 room_booking_db
-psql -U postgres -d room_booking_db -f database/room_booking.sql
-```
-
-ระบบจะถามรหัสผ่านของ `postgres` ทุกคำสั่ง ไฟล์ SQL สร้างทั้งตารางและข้อมูลตัวอย่าง ให้รัน**ครั้งเดียว**
-
-### 2.3 ติดตั้งและตั้งค่า API
-
-```powershell
+git clone https://github.com/onusit7788-sudo/Project_dbroom
+cd Project_dbroom
 npm install
 Copy-Item .env.example .env
 ```
 
-เปิดไฟล์ `.env` แล้วใส่รหัสผ่านที่ `PGPASSWORD`
+เปิดไฟล์ `.env` แล้วใส่รหัสผ่านของ `postgres` ที่ `PGPASSWORD` (ถ้ารหัสมี `#` หรือเว้นวรรค ให้ครอบด้วย `'` เช่น `'abc#123'`)
 
 | ค่า | ค่าเริ่มต้น | ความหมาย |
 |---|---|---|
@@ -110,6 +98,28 @@ Copy-Item .env.example .env
 | `TEST_PGDATABASE` | `room_booking_test` | ฐานข้อมูลของชุดทดสอบ (หัวข้อ 9) |
 
 `.env` มีรหัสผ่าน ห้ามส่งต่อหรือนำขึ้น git ผู้ใช้แต่ละคนควรสร้างของตัวเองจาก `.env.example`
+
+### 2.3 สร้างฐานข้อมูล
+
+```powershell
+npm run db:setup
+```
+
+คำสั่งนี้สร้างฐาน `room_booking_db` ตาราง และข้อมูลตัวอย่างให้ รันซ้ำได้ ถ้ามีตารางครบแล้วจะไม่แก้ข้อมูลเดิม
+
+<details>
+<summary>ถ้าต้องการสร้างเองด้วย psql</summary>
+
+```powershell
+# เปลี่ยน 18 เป็นรุ่นที่ติดตั้ง
+$env:Path += ";C:\Program Files\PostgreSQL\18\bin"
+createdb -U postgres -E UTF8 room_booking_db
+psql -U postgres -d room_booking_db -f database/room_booking.sql
+```
+
+ไฟล์ SQL ให้รัน**ครั้งเดียว**ต่อฐาน
+
+</details>
 
 ### 2.4 เปิด API
 
@@ -356,13 +366,15 @@ Collection มี 35 คำขอ ครบทุก endpoint รวมกรณ
 ## 8. โครงสร้างโค้ด
 
 ```text
-room-booking-api/
+Project_dbroom/
 ├── database/room_booking.sql   สร้างตาราง กฎ และข้อมูลตัวอย่าง
+├── scripts/setup-db.js         สร้างฐานข้อมูล (npm run db:setup)
 ├── postman/                    Collection สำหรับ import เข้า Postman
 ├── src/
 │   ├── server.js               จุดเริ่มต้น อ่าน .env และเปิดพอร์ต
 │   ├── app.js                  รวมเส้นทาง API และจัดการ error
 │   ├── db.js                   เชื่อมต่อ PostgreSQL
+│   ├── db-check.js             ตรวจฐานข้อมูลและบอกวิธีแก้
 │   ├── validate.js             ตรวจข้อมูลที่ส่งเข้ามา
 │   ├── errors.js               แปลง error เป็น status และข้อความไทย
 │   ├── routes/                 รับคำขอแต่ละกลุ่ม
@@ -387,11 +399,10 @@ room-booking-api/
 
 ## 9. ชุดทดสอบอัตโนมัติ
 
-มี 57 กรณี ใช้ฐานข้อมูลแยกจากฐานจริง สร้างครั้งเดียว (ถ้าเปิด terminal ใหม่ ให้รันบรรทัด `$env:Path` ในหัวข้อ 2.2 ก่อน)
+มี 57 กรณี ใช้ฐานข้อมูลแยกจากฐานจริง สร้างครั้งเดียวด้วย
 
 ```powershell
-createdb -U postgres -E UTF8 room_booking_test
-psql -U postgres -d room_booking_test -f database/room_booking.sql
+npm run db:setup:test
 ```
 
 จากนั้นรันเมื่อไรก็ได้ ไม่ต้องเปิด `npm start`
@@ -408,10 +419,11 @@ npm test
 
 | อาการ | สาเหตุและวิธีแก้ |
 |---|---|
-| `createdb` หรือ `psql` is not recognized | ยังไม่ได้รันบรรทัด `$env:Path` ในหัวข้อ 2.2 หรือเลขรุ่นไม่ตรง |
+| `เปิด API ไม่ได้ เพราะฐานข้อมูลไม่พร้อม` | ทำตามวิธีแก้ที่แสดงต่อท้ายข้อความ เช่น ใส่ `PGPASSWORD` หรือรัน `npm run db:setup` |
+| `createdb` หรือ `psql` is not recognized | ใช้ `npm run db:setup` แทน หรือรันบรรทัด `$env:Path` ในหัวข้อ 2.3 ให้เลขรุ่นตรงกับที่ติดตั้ง |
 | Postman ขึ้น `ECONNREFUSED` | API ไม่ได้เปิดอยู่ ให้รัน `npm start` |
 | `ไม่พบ endpoint ที่เรียก` | URL ไม่ครบหรือผิด เช่น เรียก `/api` เฉยๆ ต้องเป็น `/api/rooms` หรือใช้ Method ไม่ตรง |
-| `ฐานข้อมูลไม่พร้อมใช้งาน` (503) | PostgreSQL ไม่ได้เปิด หรือค่าใน `.env` ผิด ดูสาเหตุในหน้าต่างที่รัน `npm start` |
+| `ฐานข้อมูลไม่พร้อมใช้งาน` (503) | ฐานข้อมูลหยุดทำงานหลังเปิด API แล้ว ดูสาเหตุในหน้าต่างที่รัน `npm start` |
 | `เปิดพอร์ต 3000 ไม่ได้` | มีโปรแกรมอื่นใช้พอร์ตอยู่ หรือเปิด API ซ้ำ ให้ปิดตัวเดิมหรือเปลี่ยน `PORT` |
 | แก้ `.env` แล้วไม่เปลี่ยน | กด `Ctrl+C` แล้วรัน `npm start` ใหม่ |
 | `ข้อมูลไม่ครบ` ทั้งที่ส่งแล้ว | ใน Postman ต้องเลือก Body → raw → **JSON** |
