@@ -2153,11 +2153,11 @@
       ]
     },
     {
-      "name": "11. ผู้ใช้และการแจ้งเตือน",
+      "name": "11. ผู้ใช้และ webhook",
       "description": "ใส่ userEmail และ userPassword ของผู้ดูแล (สร้างด้วย npm run user:create) ถ้าเว้นว่างจะข้ามส่วนผู้ใช้",
       "item": [
         {
-          "name": "รายการแจ้งเตือน",
+          "name": "รายการส่ง webhook",
           "event": [
             {
               "listen": "test",

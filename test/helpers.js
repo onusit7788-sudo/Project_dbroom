@@ -10,11 +10,8 @@ process.env.PGDATABASE = testDatabase;
 // ใช้คีย์ของชุดทดสอบเสมอ ไม่ขึ้นกับค่าใน .env
 const API_KEY = 'test-key';
 process.env.API_KEYS = API_KEY;
-// ไม่ให้ชุดทดสอบส่ง webhook หรืออีเมลจริงตามค่าใน .env
-for (const name of [
-  'API_AUTH', 'WEBHOOK_URL', 'WEBHOOK_SECRET',
-  'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM',
-]) delete process.env[name];
+// ไม่ให้ชุดทดสอบส่ง webhook จริงตามค่าใน .env
+for (const name of ['API_AUTH', 'WEBHOOK_URL', 'WEBHOOK_SECRET']) delete process.env[name];
 
 const app = require('../src/app');
 const { pool, query } = require('../src/db');
@@ -38,7 +35,7 @@ async function cleanup() {
   await query('DELETE FROM rooms WHERE starts_with(room_code, $1)', [CODE_PREFIX]);
   await query('DELETE FROM buildings WHERE starts_with(building_code, $1)', [CODE_PREFIX]);
   await query('DELETE FROM amenities WHERE starts_with(amenity_code, $1)', [AMENITY_PREFIX]);
-  // เซสชันถูกลบตามบัญชี ส่วน notifications ถูกลบตามการจองและชุดจองซ้ำ
+  // เซสชันถูกลบตามบัญชี ส่วน notifications ถูกลบตามการจอง
   await query('DELETE FROM users WHERE starts_with(email, $1)', [USER_PREFIX]);
 }
 

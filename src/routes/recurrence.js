@@ -3,7 +3,7 @@ const { assertCanView, assertCanManage, performerOf, withOrganizer } = require('
 const { query, withTransaction } = require('../db');
 const { HttpError, toHttpError } = require('../errors');
 const bookings = require('../services/bookings');
-const { notifySeries } = require('../services/notifications');
+const { notifyBooking } = require('../services/notifications');
 const { WEEKDAYS, weekdayOf, listOccurrences } = require('../services/occurrences');
 const v = require('../validate');
 
@@ -115,7 +115,6 @@ router.post('/', async (req, res) => {
         { conflicts },
       );
     }
-    await notifySeries(client, 'created', series, created, series.organizer_name);
     return { ...series, bookings: created };
   });
   res.status(201).json({ data });
@@ -173,7 +172,7 @@ router.post('/:id/cancel', async (req, res) => {
       'SELECT * FROM bookings WHERE booking_id = ANY($1::bigint[]) ORDER BY start_at',
       [logged.map((log) => log.booking_id)],
     );
-    await notifySeries(client, 'cancelled', updated, cancelled, performer.name);
+    for (const booking of cancelled) await notifyBooking(client, 'cancelled', booking, performer.name);
     return { ...updated, cancelled_count: cancelled.length };
   });
   res.json({ data });

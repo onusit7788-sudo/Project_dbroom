@@ -2,7 +2,6 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const http = require('node:http');
-const net = require('node:net');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
@@ -785,7 +784,7 @@ test('83 เปลี่ยนรหัสผ่านแล้วเซสช�
   expectStatus(await login('password', 'new password'), 200);
 });
 
-// ---------- webhook และอีเมล ----------
+// ---------- webhook ----------
 
 async function withEnv(values, work) {
   Object.assign(process.env, values);
@@ -864,55 +863,21 @@ test('85 ลองครบแล้วเป็น FAILED และผู้ด
     await processQueue();
     const [item] = await notificationsOf(b.booking_id);
     assert.deepEqual([item.status, item.attempts], ['FAILED', 8]);
-    const failed = await get('/notifications?status=FAILED&channel=WEBHOOK');
+    const failed = await get('/notifications?status=FAILED');
     assert.ok(failed.data.some((x) => x.notification_id === item.notification_id));
     const url = `/notifications/${item.notification_id}/retry`;
     assert.equal((await post(url, undefined, 200)).data.status, 'PENDING');
     await post(url, undefined, 404);
   });
 });
-test('86 อีเมลถึงผู้จอง เฉพาะการจองที่ไม่มี external_ref', async () => {
-  const recipients = [];
-  const smtp = net.createServer((socket) => {
-    let inData = false;
-    let buffer = '';
-    socket.on('error', () => {});
-    socket.write('220 test\r\n');
-    socket.on('data', (chunk) => {
-      buffer += chunk;
-      for (let i = buffer.indexOf('\r\n'); i >= 0; i = buffer.indexOf('\r\n')) {
-        const line = buffer.slice(0, i);
-        buffer = buffer.slice(i + 2);
-        if (inData) {
-          if (line === '.') { inData = false; socket.write('250 ok\r\n'); }
-        } else if (line === 'DATA') {
-          inData = true;
-          socket.write('354 go\r\n');
-        } else {
-          if (line.startsWith('RCPT TO:')) recipients.push(/<(.*)>/.exec(line)[1]);
-          socket.write(line === 'QUIT' ? '221 bye\r\n' : '250 ok\r\n');
-        }
-      }
-    });
+test('86 การจองที่ไม่มี external_ref ไม่ส่ง webhook', async () => {
+  await withEnv({ WEBHOOK_URL: 'http://127.0.0.1:1/', WEBHOOK_SECRET: 'secret' }, async () => {
+    const b = await book('01-29', '09:00', '10:00');
+    await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
+    assert.deepEqual(await notificationsOf(b.booking_id), []);
   });
-  const port = await listen(smtp);
-  try {
-    await withEnv({ SMTP_HOST: '127.0.0.1', SMTP_PORT: String(port), MAIL_FROM: 'room@example.test' }, async () => {
-      const b = await book('01-29', '09:00', '10:00');
-      const viaHub = await book('01-29', '10:00', '11:00', { external_ref: 'event-hub:pid:86' });
-      await post(`/bookings/${b.booking_id}/cancel`, { ...BY, cancel_reason: 'เลื่อน' }, 200);
-      await processQueue();
-      const items = await notificationsOf(b.booking_id);
-      assert.deepEqual(items.map((x) => [x.event, x.status]), [['booking.created', 'SENT'], ['booking.cancelled', 'SENT']]);
-      assert.match(items[1].payload.text, /ห้องประชุมเจ้าพระยา[^]*09:00 ถึง 10:00[^]*หมายเหตุ: เลื่อน/);
-      assert.deepEqual(await notificationsOf(viaHub.booking_id), []);
-      assert.deepEqual(recipients, [EMAIL, EMAIL]);
-    });
-  } finally {
-    smtp.close();
-  }
 });
-test('87 ไม่ได้ตั้งค่า webhook หรืออีเมล จะไม่มีรายการค้างในคิว', async () => {
+test('87 ไม่ได้ตั้งค่า webhook จะไม่มีรายการค้างในคิว', async () => {
   const b = await book('01-30', '09:00', '10:00', { external_ref: 'event-hub:pid:87' });
   await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
   assert.deepEqual(await notificationsOf(b.booking_id), []);

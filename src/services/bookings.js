@@ -103,11 +103,9 @@ function createBooking(data, actor) {
       [data.start_at],
     );
     await lockMonths(client, [rows[0].yymm]);
-    const booking = await insertBooking(client, { ...data, status }, rows[0].yymm, actor, {
+    return insertBooking(client, { ...data, status }, rows[0].yymm, actor, {
       remark: status === 'PENDING' ? 'สร้างการจอง (ห้องต้องอนุมัติ)' : 'ยืนยันอัตโนมัติ',
     });
-    await notifyBooking(client, 'created', booking, booking.organizer_name);
-    return booking;
   });
 }
 

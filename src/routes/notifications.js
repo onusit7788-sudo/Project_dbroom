@@ -10,14 +10,13 @@ router.use(requireRole('ADMIN'));
 router.get('/', async (req, res) => {
   const filter = v.read(req.query, {
     status: v.oneOf('PENDING', 'SENT', 'FAILED'),
-    channel: v.oneOf('WEBHOOK', 'EMAIL'),
     limit: (value, field) => v.integer(value, field, 100),
   });
   const { rows } = await query(
     `SELECT * FROM notifications
-     WHERE ($1::text IS NULL OR status = $1) AND ($2::text IS NULL OR channel = $2)
-     ORDER BY notification_id DESC LIMIT $3`,
-    [filter.status, filter.channel, filter.limit ?? 20],
+     WHERE ($1::text IS NULL OR status = $1)
+     ORDER BY notification_id DESC LIMIT $2`,
+    [filter.status, filter.limit ?? 20],
   );
   res.json({ data: rows });
 });
