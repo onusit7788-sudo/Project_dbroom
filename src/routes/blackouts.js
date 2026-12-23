@@ -1,4 +1,5 @@
 const { Router } = require('express');
+const { requireRole } = require('../auth');
 const { query, withTransaction } = require('../db');
 const { HttpError } = require('../errors');
 const v = require('../validate');
@@ -27,8 +28,10 @@ router.get('/', async (req, res) => {
   res.json({ data: rows });
 });
 
-router.post('/', async (req, res) => {
-  const input = v.read(req.body, FIELDS, Object.keys(FIELDS));
+router.post('/', requireRole('ADMIN'), async (req, res) => {
+  // ผู้ใช้ที่ล็อกอินใช้ชื่อจากบัญชีเสมอ
+  const body = req.actor.type === 'USER' ? { ...req.body, created_by: req.actor.display_name } : req.body;
+  const input = v.read(body, FIELDS, Object.keys(FIELDS));
   v.assertTimeOrder(input.start_at, input.end_at);
 
   const data = await withTransaction(async (client) => {
@@ -51,7 +54,7 @@ router.post('/', async (req, res) => {
   res.status(201).json({ data });
 });
 
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireRole('ADMIN'), async (req, res) => {
   const id = v.integer(req.params.id, 'id');
   const { rowCount } = await query('DELETE FROM room_blackouts WHERE blackout_id = $1', [id]);
   if (!rowCount) throw new HttpError(404, 'ไม่พบช่วงปิดห้อง');

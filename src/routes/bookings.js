@@ -1,4 +1,7 @@
 const { Router } = require('express');
+const {
+  requireRole, isRegularUser, isAdmin, forbidden, assertCanView, performerOf, withOrganizer,
+} = require('../auth');
 const { query } = require('../db');
 const { HttpError } = require('../errors');
 const service = require('../services/bookings');
@@ -35,6 +38,7 @@ router.get('/', async (req, res) => {
     limit: (value, field) => v.integer(value, field, 100),
   });
   v.assertDateRange(filter);
+  if (isRegularUser(req.actor)) filter.organizer_email = req.actor.email;
   const page = filter.page ?? 1;
   const limit = filter.limit ?? 20;
 
@@ -62,6 +66,7 @@ router.get('/:id', async (req, res) => {
   const id = v.bigint(req.params.id, 'id');
   const { rows } = await query('SELECT * FROM bookings WHERE booking_id = $1', [id]);
   if (!rows[0]) throw new HttpError(404, 'ไม่พบการจอง');
+  assertCanView(req.actor, rows[0]);
   const logs = await query(
     'SELECT * FROM booking_logs WHERE booking_id = $1 ORDER BY created_at, log_id',
     [id],
@@ -70,32 +75,38 @@ router.get('/:id', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  const booking = await service.createBooking(v.read(req.body, CREATE_FIELDS, REQUIRED));
+  const booking = await service.createBooking(
+    v.read(withOrganizer(req), CREATE_FIELDS, REQUIRED),
+    req.actor,
+  );
   res.status(201).json({ data: booking });
 });
 
 router.patch('/:id', async (req, res) => {
   const id = v.bigint(req.params.id, 'id');
-  const { performed_by } = v.read(req.body, { performed_by: v.text }, ['performed_by']);
+  const performer = performerOf(req);
 
   const patch = v.readPatch(req.body, FIELDS, NULLABLE, ['performed_by']);
-  res.json({ data: await service.updateBooking(id, patch, performed_by) });
+  if (!isAdmin(req.actor) && ('organizer_email' in patch || 'organizer_name' in patch)) {
+    throw forbidden('เปลี่ยนชื่อหรืออีเมลผู้จองไม่ได้');
+  }
+  res.json({ data: await service.updateBooking(id, patch, performer) });
 });
 
-// ชื่อฟิลด์หมายเหตุของแต่ละการกระทำ และต้องระบุผู้ทำหรือไม่
-function statusRoute(action, noteField, required) {
-  router.post(`/:id/${action}`, async (req, res) => {
+// ชื่อฟิลด์หมายเหตุของแต่ละการกระทำ บทบาทที่ทำได้ และต้องระบุผู้ทำหรือไม่
+// การยกเลิกตรวจความเป็นเจ้าของต่อใน service
+function statusRoute(action, noteField, roles, required = true) {
+  router.post(`/:id/${action}`, requireRole(...roles), async (req, res) => {
     const id = v.bigint(req.params.id, 'id');
-    const spec = { performed_by: v.text };
-    if (noteField) spec[noteField] = v.text;
-    const body = v.read(req.body, spec, required);
-    const note = noteField ? body[noteField] : null;
-    res.json({ data: await service.changeStatus(id, action, body.performed_by, note) });
+    const performer = performerOf(req, { required });
+    const note = noteField ? v.read(req.body, { [noteField]: v.text })[noteField] : null;
+    res.json({ data: await service.changeStatus(id, action, performer, note) });
   });
 }
-statusRoute('approve', 'review_note', ['performed_by']);
-statusRoute('reject', 'review_note', ['performed_by']);
-statusRoute('cancel', 'cancel_reason', ['performed_by']);
-statusRoute('complete', null, []); // ไม่ระบุผู้ทำ = ระบบทำอัตโนมัติ
+const REVIEWERS = ['ADMIN', 'APPROVER'];
+statusRoute('approve', 'review_note', REVIEWERS);
+statusRoute('reject', 'review_note', REVIEWERS);
+statusRoute('cancel', 'cancel_reason', ['ADMIN', 'APPROVER', 'USER']);
+statusRoute('complete', null, REVIEWERS, false); // ไม่ระบุผู้ทำ = ระบบทำอัตโนมัติ
 
 module.exports = router;

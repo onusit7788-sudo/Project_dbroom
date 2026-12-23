@@ -1,6 +1,8 @@
+const { assertCanManage } = require('../auth');
 const { withTransaction } = require('../db');
 const { HttpError } = require('../errors');
 const v = require('../validate');
+const { notifyBooking } = require('./notifications');
 
 const BOOKING_NO_LOCK = 7421; // กลุ่มของ advisory lock ที่ใช้ออกเลขการจอง
 
@@ -60,16 +62,17 @@ async function nextBookingNo(client, yymm) {
   return `BK${yymm}-${String(rows[0].next_no).padStart(4, '0')}`;
 }
 
-async function writeLog(client, { bookingId, action, from, to, by, remark, changes }) {
+async function writeLog(client, { bookingId, action, from, to, by, userId, remark, changes }) {
   await client.query(
     `INSERT INTO booking_logs
-       (booking_id, action, old_status, new_status, performed_by, remark, changes)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [bookingId, action, from, to, by, remark, changes ? JSON.stringify(changes) : null],
+       (booking_id, action, old_status, new_status, performed_by, remark, changes, performed_by_user_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [bookingId, action, from, to, by, remark, changes ? JSON.stringify(changes) : null, userId],
   );
 }
 
-async function insertBooking(client, booking, yymm, { remark, changes }) {
+// actor คือผู้เรียก API ถ้าเป็นผู้ใช้ จะบันทึกชื่อจากบัญชีในประวัติ
+async function insertBooking(client, booking, yymm, actor, { remark, changes }) {
   const bookingNo = await nextBookingNo(client, yymm);
   const { rows } = await client.query(
     `INSERT INTO bookings
@@ -86,12 +89,12 @@ async function insertBooking(client, booking, yymm, { remark, changes }) {
   );
   await writeLog(client, {
     bookingId: rows[0].booking_id, action: 'CREATED', from: null, to: rows[0].status,
-    by: booking.organizer_name, remark, changes,
+    by: actor.display_name ?? booking.organizer_name, userId: actor.user_id ?? null, remark, changes,
   });
   return rows[0];
 }
 
-function createBooking(data) {
+function createBooking(data, actor) {
   v.assertNotPast(data.start_at);
   return withTransaction(async (client) => {
     const status = initialStatus(await lockRoom(client, data.room_id));
@@ -100,9 +103,11 @@ function createBooking(data) {
       [data.start_at],
     );
     await lockMonths(client, [rows[0].yymm]);
-    return insertBooking(client, { ...data, status }, rows[0].yymm, {
+    const booking = await insertBooking(client, { ...data, status }, rows[0].yymm, actor, {
       remark: status === 'PENDING' ? 'สร้างการจอง (ห้องต้องอนุมัติ)' : 'ยืนยันอัตโนมัติ',
     });
+    await notifyBooking(client, 'created', booking, booking.organizer_name);
+    return booking;
   });
 }
 
@@ -123,9 +128,10 @@ function isSame(field, oldValue, newValue) {
 }
 
 // patch มีเฉพาะฟิลด์ที่ผู้ใช้ส่งมา และผ่านการตรวจชื่อฟิลด์จาก route แล้ว
-function updateBooking(id, patch, performedBy) {
+function updateBooking(id, patch, performer) {
   return withTransaction(async (client) => {
     const current = await lockBooking(client, id);
+    assertCanManage(performer.actor, current);
     if (!['PENDING', 'CONFIRMED'].includes(current.status)) {
       throw new HttpError(409, `แก้ไขการจองสถานะ ${current.status} ไม่ได้`, { status: current.status });
     }
@@ -168,28 +174,32 @@ function updateBooking(id, patch, performedBy) {
     const updated = rows[0];
     await writeLog(client, {
       bookingId: id, action: 'UPDATED', from: current.status, to: updated.status,
-      by: performedBy, remark: 'แก้ไขการจอง',
+      by: performer.name, userId: performer.userId, remark: 'แก้ไขการจอง',
       changes: Object.fromEntries(changed.map((f) => [f, { old: current[f], new: updated[f] }])),
     });
     return updated;
   });
 }
 
-function changeStatus(id, actionName, performedBy, note) {
+function changeStatus(id, actionName, performer, note) {
   const action = ACTIONS[actionName];
   return withTransaction(async (client) => {
     const current = await lockBooking(client, id);
+    if (actionName === 'cancel') assertCanManage(performer.actor, current);
     if (!action.from.includes(current.status)) {
       throw new HttpError(409, `${action.label}การจองสถานะ ${current.status} ไม่ได้`, {
         status: current.status,
         allowed_from: action.from,
       });
     }
-    const { rows } = await client.query(action.sql, [id, action.to, ...action.params(performedBy, note)]);
+    const { rows } = await client.query(action.sql, [id, action.to, ...action.params(performer.name, note)]);
     await writeLog(client, {
       bookingId: id, action: action.log, from: current.status, to: action.to,
-      by: performedBy, remark: note ?? action.label,
+      by: performer.name, userId: performer.userId, remark: note ?? action.label,
     });
+    if (actionName !== 'complete') {
+      await notifyBooking(client, action.log.toLowerCase(), rows[0], performer.name);
+    }
     return rows[0];
   });
 }

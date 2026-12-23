@@ -7,6 +7,8 @@ const TABLES = [
 const MIGRATED_COLUMNS = [
   'rooms.contact_name', 'rooms.contact_email', 'rooms.contact_phone',
   'bookings.external_ref', 'recurrence_series.external_ref',
+  'users.password_hash', 'user_sessions.token_hash', 'notifications.status',
+  'booking_logs.performed_by_user_id',
 ];
 
 // แปลสาเหตุที่ต่อฐานข้อมูลไม่ได้เป็นวิธีแก้ คืน null ถ้าไม่รู้จัก

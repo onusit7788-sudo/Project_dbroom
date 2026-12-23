@@ -6,6 +6,8 @@ const { pool } = require('./db');
 const { assertAuthConfigured } = require('./auth');
 const { explainConnectionError, findMissingTables, findMissingColumns } = require('./db-check');
 
+const { assertNotifierConfigured, startNotifier } = require('./notifier');
+
 const port = Number(process.env.PORT) || 3001;
 
 // ตรวจฐานข้อมูลก่อนเปิดพอร์ต จะได้รู้ปัญหาการตั้งค่าทันที ไม่ใช่ตอนเรียก API
@@ -28,6 +30,7 @@ async function assertDatabaseReady() {
 
 try {
   assertAuthConfigured();
+  assertNotifierConfigured();
 } catch (err) {
   console.error('เปิด API ไม่ได้:', err.message);
   process.exit(1);
@@ -40,6 +43,7 @@ assertDatabaseReady().then(() => {
       process.exit(1);
     }
     console.log(`API พร้อมใช้งานที่ http://localhost:${port}/api`);
+    startNotifier();
   });
 }, (err) => {
   console.error('เปิด API ไม่ได้ เพราะฐานข้อมูลไม่พร้อม:', err.message);

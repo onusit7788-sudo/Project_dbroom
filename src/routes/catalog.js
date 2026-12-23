@@ -1,4 +1,5 @@
 const { Router } = require('express');
+const { requireRole } = require('../auth');
 const { query, withTransaction } = require('../db');
 const { HttpError } = require('../errors');
 const v = require('../validate');
@@ -40,7 +41,7 @@ router.get('/buildings/:id', async (req, res) => {
   res.json({ data: rows[0] });
 });
 
-router.post('/buildings', async (req, res) => {
+router.post('/buildings', requireRole('ADMIN'), async (req, res) => {
   const input = v.read(req.body, BUILDING_FIELDS, ['building_code', 'building_name']);
   const { rows } = await query(
     `INSERT INTO buildings (building_code, building_name, address, total_floors, is_active)
@@ -50,7 +51,7 @@ router.post('/buildings', async (req, res) => {
   res.status(201).json({ data: rows[0] });
 });
 
-router.patch('/buildings/:id', async (req, res) => {
+router.patch('/buildings/:id', requireRole('ADMIN'), async (req, res) => {
   const id = v.integer(req.params.id, 'id');
   const patch = v.readPatch(req.body, BUILDING_FIELDS, BUILDING_NULLABLE);
   const data = await withTransaction(async (client) => {
@@ -78,7 +79,7 @@ router.get('/amenities', async (req, res) => {
   res.json({ data: rows });
 });
 
-router.post('/amenities', async (req, res) => {
+router.post('/amenities', requireRole('ADMIN'), async (req, res) => {
   const input = v.read(req.body, AMENITY_FIELDS, ['amenity_code', 'amenity_name']);
   const { rows } = await query(
     `INSERT INTO amenities (amenity_code, amenity_name, description, is_active)
@@ -89,7 +90,7 @@ router.post('/amenities', async (req, res) => {
 });
 
 // amenity_code แก้ไม่ได้ เพราะระบบอื่นใช้เป็นรหัสอ้างอิง
-router.patch('/amenities/:id', async (req, res) => {
+router.patch('/amenities/:id', requireRole('ADMIN'), async (req, res) => {
   const id = v.integer(req.params.id, 'id');
   const patch = v.readPatch(req.body, AMENITY_PATCH_FIELDS, ['description']);
   const data = await withTransaction(async (client) => {

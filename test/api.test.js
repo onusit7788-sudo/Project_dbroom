@@ -1,10 +1,15 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
-  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, start, stop, call, query,
+  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, USER_PREFIX, start, stop, call, query,
 } = require('./helpers');
+const { processQueue } = require('../src/notifier');
+const { createUser } = require('../src/services/users');
 
 before(start);
 after(stop);
@@ -649,4 +654,266 @@ test('75 รัน migration ซ้ำได้ และไม่ทับค�
   for (let round = 0; round < 2; round += 1) execFileSync(process.execPath, [script, '--test']);
   assert.deepEqual(await snapshot(), beforeRun);
   assert.equal((await get(`/rooms/${room_id}`)).data.contact_email, null);
+});
+
+// ---------- ผู้ใช้และสิทธิ์ ----------
+
+const PASSWORD = 'correct horse';
+const userEmail = (name) => `${USER_PREFIX}${name}@example.test`;
+const as = async (token, method, url, body, status) => expectStatus(await call(method, url, body, { token }), status);
+const login = async (name, password = PASSWORD) =>
+  call('POST', '/auth/login', { email: userEmail(name), password }, { apiKey: null });
+
+// สร้างบัญชีใหม่และล็อกอิน คืน { token, user_id, email }
+async function account(name, role) {
+  const user = await createUser({ email: userEmail(name), display_name: `คุณ ${name}`, role, password: PASSWORD });
+  const { data } = expectStatus(await login(name), 200);
+  return { ...user, token: data.token };
+}
+
+test('76 ล็อกอิน me และล็อกเอาต์', async () => {
+  const user = await account('login', 'USER');
+  const me = await as(user.token, 'GET', '/auth/me', undefined, 200);
+  assert.deepEqual(me.data, { user_id: user.user_id, email: user.email, display_name: 'คุณ login', role: 'USER' });
+  expectStatus(await call('POST', '/auth/login', { email: user.email.toUpperCase(), password: PASSWORD }, { apiKey: null }), 200);
+  await as(user.token, 'POST', '/auth/logout', undefined, 204);
+  assert.equal((await as(user.token, 'GET', '/rooms', undefined, 401)).details.reason, 'invalid_token');
+  const { rows } = await query('SELECT password_hash FROM users WHERE user_id = $1', [user.user_id]);
+  assert.ok(!rows[0].password_hash.includes(PASSWORD));
+});
+test('77 ล็อกอินผิด 401 เหมือนกันทุกกรณี และครบ 5 ครั้งถูกพัก 429', async () => {
+  await account('lock', 'USER');
+  const unknown = expectStatus(await login('nobody'), 401);
+  for (let i = 0; i < 5; i += 1) {
+    assert.deepEqual(expectStatus(await login('lock', 'wrong'), 401), unknown);
+  }
+  expectStatus(await login('lock'), 429);
+});
+test('78 เซสชันหมดอายุและบัญชีที่ถูกปิดใช้ไม่ได้', async () => {
+  const user = await account('expired', 'USER');
+  await query("UPDATE user_sessions SET expires_at = now() - interval '1 second' WHERE user_id = $1", [user.user_id]);
+  await as(user.token, 'GET', '/rooms', undefined, 401);
+  const { data } = expectStatus(await login('expired'), 200);
+  await query('UPDATE users SET is_active = FALSE WHERE user_id = $1', [user.user_id]);
+  await as(data.token, 'GET', '/rooms', undefined, 401);
+  expectStatus(await login('expired'), 401);
+});
+test('79 ผู้ใช้ทั่วไปจองและจัดการได้เฉพาะของตัวเอง', async () => {
+  const user = await account('owner', 'USER');
+  const input = { room_id: 1, title: 'ของฉัน', start_at: at('01-21', '09:00'), end_at: at('01-21', '10:00') };
+  const { data: mine } = await as(user.token, 'POST', '/bookings', input, 201);
+  assert.deepEqual([mine.organizer_email, mine.organizer_name], [user.email, 'คุณ owner']);
+  await as(user.token, 'POST', '/bookings', { ...input, organizer_email: EMAIL }, 403);
+
+  const other = await book('01-21', '11:00', '12:00');
+  const list = await as(user.token, 'GET', `/bookings?organizer_email=${EMAIL}`, undefined, 200);
+  assert.deepEqual(list.data.map((b) => b.booking_id), [mine.booking_id]);
+  await as(user.token, 'GET', `/bookings/${other.booking_id}`, undefined, 403);
+  await as(user.token, 'PATCH', `/bookings/${other.booking_id}`, { title: 'x' }, 403);
+  await as(user.token, 'POST', `/bookings/${other.booking_id}/cancel`, undefined, 403);
+  await as(user.token, 'PATCH', `/bookings/${mine.booking_id}`, { organizer_email: EMAIL }, 403);
+
+  await as(user.token, 'PATCH', `/bookings/${mine.booking_id}`, { title: 'แก้แล้ว', performed_by: 'ปลอมชื่อ' }, 200);
+  await as(user.token, 'POST', `/bookings/${mine.booking_id}/cancel`, undefined, 200);
+  const { logs } = (await get(`/bookings/${mine.booking_id}`)).data;
+  assert.deepEqual(logs.map((l) => l.action), ['CREATED', 'UPDATED', 'CANCELLED']);
+  assert.ok(logs.every((l) => l.performed_by === 'คุณ owner' && l.performed_by_user_id === user.user_id));
+});
+test('80 ชุดจองซ้ำตรวจเจ้าของเหมือนกัน', async () => {
+  const user = await account('series', 'USER');
+  const input = { frequency: 'DAILY', start_date: day('01-22'), occurrence_count: 2 };
+  const { data: other } = await post('/recurrence-series', series(input), 201);
+  await as(user.token, 'GET', `/recurrence-series/${other.series_id}`, undefined, 403);
+  await as(user.token, 'POST', `/recurrence-series/${other.series_id}/cancel`, undefined, 403);
+  const { organizer_name, organizer_email, ...own } = series({ ...input, start_time: '13:00', end_time: '14:00' });
+  const { data: mine } = await as(user.token, 'POST', '/recurrence-series', own, 201);
+  assert.equal(mine.bookings[0].organizer_email, user.email);
+  const cancelled = await as(user.token, 'POST', `/recurrence-series/${mine.series_id}/cancel`, undefined, 200);
+  assert.equal(cancelled.data.cancelled_count, 2);
+});
+test('81 สิทธิ์ตามบทบาท', async () => {
+  const user = await account('role-user', 'USER');
+  const approver = await account('role-approver', 'APPROVER');
+  const admin = await account('role-admin', 'ADMIN');
+  const pending = await book('01-24', '09:00', '10:00', { room_id: 3 });
+  const approve = `/bookings/${pending.booking_id}/approve`;
+  await as(user.token, 'POST', approve, undefined, 403);
+  await as(approver.token, 'GET', `/bookings/${pending.booking_id}`, undefined, 200);
+  assert.equal((await as(approver.token, 'POST', approve, undefined, 200)).data.reviewed_by, 'คุณ role-approver');
+  await as(approver.token, 'POST', `/bookings/${pending.booking_id}/cancel`, undefined, 403);
+
+  const adminOnly = [
+    ['POST', '/buildings'], ['PATCH', '/buildings/1'], ['POST', '/amenities'], ['PATCH', '/amenities/1'],
+    ['POST', '/rooms'], ['PATCH', '/rooms/1'], ['PUT', '/rooms/1/amenities'],
+    ['POST', '/blackouts'], ['DELETE', '/blackouts/1'],
+    ['GET', '/users'], ['POST', '/users'], ['PATCH', '/users/1'],
+    ['GET', '/notifications'], ['POST', '/notifications/1/retry'],
+  ];
+  for (const { token } of [user, approver]) {
+    for (const [method, url] of adminOnly) await as(token, method, url, method === 'GET' ? undefined : {}, 403);
+  }
+  await as(admin.token, 'POST', '/buildings', {}, 400); // ผ่านสิทธิ์แล้วจึงตรวจข้อมูล
+  await as(admin.token, 'POST', `/bookings/${pending.booking_id}/cancel`, undefined, 200);
+});
+test('82 ผู้ดูแลจัดการบัญชี และ API key จัดการบัญชีไม่ได้', async () => {
+  const admin = await account('admin', 'ADMIN');
+  const input = { email: userEmail('new').toUpperCase(), display_name: 'ใหม่', password: PASSWORD };
+  const { data } = await as(admin.token, 'POST', '/users', input, 201);
+  assert.deepEqual([data.email, data.role, 'password_hash' in data], [userEmail('new'), 'USER', false]);
+  await as(admin.token, 'POST', '/users', input, 409);
+  await as(admin.token, 'POST', '/users', { ...input, email: userEmail('short'), password: '1234' }, 400);
+  await as(admin.token, 'PATCH', `/users/${admin.user_id}`, { role: 'USER' }, 400);
+  await as(admin.token, 'PATCH', '/users/999999', { display_name: 'x' }, 404);
+
+  const { data: session } = expectStatus(await login('new'), 200);
+  const url = `/users/${data.user_id}`;
+  assert.equal((await as(admin.token, 'PATCH', url, { role: 'APPROVER' }, 200)).data.role, 'APPROVER');
+  await as(session.token, 'GET', '/auth/me', undefined, 200);
+  await as(admin.token, 'PATCH', url, { password: 'another password' }, 200);
+  await as(session.token, 'GET', '/auth/me', undefined, 401);
+
+  for (const path of ['/users', '/auth/me']) await get(path, 403);
+});
+test('83 เปลี่ยนรหัสผ่านแล้วเซสชันอื่นหลุด', async () => {
+  const user = await account('password', 'USER');
+  const other = expectStatus(await login('password'), 200).data;
+  const url = '/auth/change-password';
+  await as(user.token, 'POST', url, { current_password: 'wrong', new_password: 'new password' }, 400);
+  await as(user.token, 'POST', url, { current_password: PASSWORD, new_password: 'new password' }, 204);
+  await as(user.token, 'GET', '/auth/me', undefined, 200);
+  await as(other.token, 'GET', '/auth/me', undefined, 401);
+  expectStatus(await login('password', 'new password'), 200);
+});
+
+// ---------- webhook และอีเมล ----------
+
+async function withEnv(values, work) {
+  Object.assign(process.env, values);
+  try {
+    return await work();
+  } finally {
+    for (const name of Object.keys(values)) delete process.env[name];
+  }
+}
+const listen = (server) => new Promise((resolve) => {
+  server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+});
+const notificationsOf = async (bookingId) =>
+  (await query('SELECT * FROM notifications WHERE booking_id = $1 ORDER BY notification_id', [bookingId])).rows;
+
+test('84 webhook ส่งพร้อมลายเซ็น และส่งซ้ำเมื่อปลายทางล้มเหลว', async () => {
+  const received = [];
+  let status = 500;
+  const target = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => { received.push({ headers: req.headers, body }); res.writeHead(status).end(); });
+  });
+  const port = await listen(target);
+  const env = { WEBHOOK_URL: `http://127.0.0.1:${port}/hook`, WEBHOOK_SECRET: 'secret' };
+  try {
+    await withEnv(env, async () => {
+      const ref = 'event-hub:pid:84';
+      const b = await book('01-25', '09:00', '10:00', { room_id: 3, external_ref: ref });
+      await processQueue();
+      assert.equal(received.length, 0, 'การสร้างไม่ส่ง webhook');
+
+      await post(`/bookings/${b.booking_id}/reject`, { ...BY, review_note: 'ไม่ว่าง' }, 200);
+      await processQueue();
+      let [item] = await notificationsOf(b.booking_id);
+      assert.deepEqual([item.status, item.attempts, item.last_error], ['PENDING', 1, 'ปลายทางตอบ 500']);
+      await processQueue();
+      assert.equal(received.length, 1, 'ยังไม่ถึงเวลาลองใหม่');
+
+      status = 200;
+      await query('UPDATE notifications SET next_attempt_at = now() WHERE notification_id = $1', [item.notification_id]);
+      await processQueue();
+      [item] = await notificationsOf(b.booking_id);
+      assert.equal(item.status, 'SENT');
+
+      const { headers, body } = received[1];
+      const expected = crypto.createHmac('sha256', 'secret')
+        .update(`${headers['x-webhook-timestamp']}.${body}`).digest('hex');
+      assert.equal(headers['x-webhook-signature'], `sha256=${expected}`);
+      const event = JSON.parse(body);
+      assert.equal(event.event, 'booking.rejected');
+      assert.equal(event.event_id, JSON.parse(received[0].body).event_id, 'ส่งซ้ำใช้ event_id เดิม');
+      assert.deepEqual(
+        [event.data.booking_id, event.data.external_ref, event.data.status, event.data.review_note],
+        [b.booking_id, ref, 'REJECTED', 'ไม่ว่าง'],
+      );
+
+      const s = (await post('/recurrence-series', series({
+        frequency: 'DAILY', start_date: day('01-26'), occurrence_count: 2, external_ref: ref,
+      }), 201)).data;
+      received.length = 0;
+      await post(`/recurrence-series/${s.series_id}/cancel`, BY, 200);
+      await processQueue();
+      assert.deepEqual(received.map((r) => JSON.parse(r.body).event), ['booking.cancelled', 'booking.cancelled']);
+    });
+  } finally {
+    target.closeAllConnections();
+    target.close();
+  }
+});
+test('85 ลองครบแล้วเป็น FAILED และผู้ดูแลสั่งส่งใหม่ได้', async () => {
+  await withEnv({ WEBHOOK_URL: 'http://127.0.0.1:1/', WEBHOOK_SECRET: 'secret' }, async () => {
+    const b = await book('01-28', '09:00', '10:00', { external_ref: 'event-hub:pid:85' });
+    await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
+    await query('UPDATE notifications SET attempts = 7 WHERE booking_id = $1', [b.booking_id]);
+    await processQueue();
+    const [item] = await notificationsOf(b.booking_id);
+    assert.deepEqual([item.status, item.attempts], ['FAILED', 8]);
+    const failed = await get('/notifications?status=FAILED&channel=WEBHOOK');
+    assert.ok(failed.data.some((x) => x.notification_id === item.notification_id));
+    const url = `/notifications/${item.notification_id}/retry`;
+    assert.equal((await post(url, undefined, 200)).data.status, 'PENDING');
+    await post(url, undefined, 404);
+  });
+});
+test('86 อีเมลถึงผู้จอง เฉพาะการจองที่ไม่มี external_ref', async () => {
+  const recipients = [];
+  const smtp = net.createServer((socket) => {
+    let inData = false;
+    let buffer = '';
+    socket.on('error', () => {});
+    socket.write('220 test\r\n');
+    socket.on('data', (chunk) => {
+      buffer += chunk;
+      for (let i = buffer.indexOf('\r\n'); i >= 0; i = buffer.indexOf('\r\n')) {
+        const line = buffer.slice(0, i);
+        buffer = buffer.slice(i + 2);
+        if (inData) {
+          if (line === '.') { inData = false; socket.write('250 ok\r\n'); }
+        } else if (line === 'DATA') {
+          inData = true;
+          socket.write('354 go\r\n');
+        } else {
+          if (line.startsWith('RCPT TO:')) recipients.push(/<(.*)>/.exec(line)[1]);
+          socket.write(line === 'QUIT' ? '221 bye\r\n' : '250 ok\r\n');
+        }
+      }
+    });
+  });
+  const port = await listen(smtp);
+  try {
+    await withEnv({ SMTP_HOST: '127.0.0.1', SMTP_PORT: String(port), MAIL_FROM: 'room@example.test' }, async () => {
+      const b = await book('01-29', '09:00', '10:00');
+      const viaHub = await book('01-29', '10:00', '11:00', { external_ref: 'event-hub:pid:86' });
+      await post(`/bookings/${b.booking_id}/cancel`, { ...BY, cancel_reason: 'เลื่อน' }, 200);
+      await processQueue();
+      const items = await notificationsOf(b.booking_id);
+      assert.deepEqual(items.map((x) => [x.event, x.status]), [['booking.created', 'SENT'], ['booking.cancelled', 'SENT']]);
+      assert.match(items[1].payload.text, /ห้องประชุมเจ้าพระยา[^]*09:00 ถึง 10:00[^]*หมายเหตุ: เลื่อน/);
+      assert.deepEqual(await notificationsOf(viaHub.booking_id), []);
+      assert.deepEqual(recipients, [EMAIL, EMAIL]);
+    });
+  } finally {
+    smtp.close();
+  }
+});
+test('87 ไม่ได้ตั้งค่า webhook หรืออีเมล จะไม่มีรายการค้างในคิว', async () => {
+  const b = await book('01-30', '09:00', '10:00', { external_ref: 'event-hub:pid:87' });
+  await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
+  assert.deepEqual(await notificationsOf(b.booking_id), []);
 });

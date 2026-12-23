@@ -1,4 +1,5 @@
 const { Router } = require('express');
+const { requireRole } = require('../auth');
 const { query, withTransaction } = require('../db');
 const { HttpError } = require('../errors');
 const v = require('../validate');
@@ -176,7 +177,7 @@ router.get('/:id/schedule', async (req, res) => {
 
 // ---------- จัดการห้อง ----------
 
-router.post('/', async (req, res) => {
+router.post('/', requireRole('ADMIN'), async (req, res) => {
   const input = v.read(req.body, FIELDS, REQUIRED);
   for (const [field, value] of Object.entries(DEFAULTS)) input[field] ??= value;
   assertRoomHours(input);
@@ -209,7 +210,7 @@ async function findAffectedBookings(client, room) {
 }
 
 // ไม่ยกเลิกการจองเดิมให้ แต่คืนรายการที่ได้รับผลกระทบใน affected_bookings
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireRole('ADMIN'), async (req, res) => {
   const id = v.integer(req.params.id, 'id');
   const patch = v.readPatch(req.body, FIELDS, NULLABLE);
 
@@ -258,7 +259,7 @@ function readRoomAmenities(body) {
 }
 
 // แทนที่อุปกรณ์ของห้องทั้งชุด
-router.put('/:id/amenities', async (req, res) => {
+router.put('/:id/amenities', requireRole('ADMIN'), async (req, res) => {
   const id = v.integer(req.params.id, 'id');
   const items = readRoomAmenities(req.body);
 
