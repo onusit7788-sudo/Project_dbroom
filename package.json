@@ -11,6 +11,9 @@
     "start": "node src/server.js",
     "db:setup": "node scripts/setup-db.js",
     "db:setup:test": "node scripts/setup-db.js --test",
+    "db:migrate": "node scripts/migrate-db.js",
+    "db:migrate:test": "node scripts/migrate-db.js --test",
+    "user:create": "node scripts/create-user.js",
     "test": "node --test test/api.test.js"
   },
   "dependencies": {

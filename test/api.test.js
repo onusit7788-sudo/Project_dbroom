@@ -1,6 +1,14 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { EMAIL, BLACKOUT_BY, start, stop, call, query } = require('./helpers');
+const crypto = require('node:crypto');
+const http = require('node:http');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const {
+  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, USER_PREFIX, start, stop, call, query,
+} = require('./helpers');
+const { processQueue } = require('../src/notifier');
+const { createUser } = require('../src/services/users');
 
 before(start);
 after(stop);
@@ -390,4 +398,487 @@ test('56 จองเวลาที่ผ่านไปแล้ว 400', asyn
 test('57 ย้ายการจองที่ยืนยันแล้วไปห้องที่ต้องอนุมัติ 409', async () => {
   const b = await book('12-01', '09:00', '10:00');
   await patch(`/bookings/${b.booking_id}`, { ...BY, room_id: 3 }, 409);
+});
+
+// ---------- API key ----------
+
+const put = async (url, body, status) => expectStatus(await call('PUT', url, body), status);
+
+test('58 ไม่ส่งคีย์ 401 missing_api_key', async () => {
+  for (const [method, url] of [['GET', '/rooms'], ['POST', '/bookings'], ['GET', '/unknown']]) {
+    const res = expectStatus(await call(method, url, undefined, { apiKey: null }), 401);
+    assert.equal(res.error, 'ไม่ได้รับอนุญาต ต้องส่ง API key ใน header x-api-key');
+    assert.deepEqual(res.details, { reason: 'missing_api_key' });
+  }
+});
+test('59 คีย์ผิด 401 invalid_api_key และไม่อ่าน body', async () => {
+  const res = expectStatus(await call('GET', '/rooms', undefined, { apiKey: 'wrong' }), 401);
+  assert.deepEqual(res.details, { reason: 'invalid_api_key' });
+  assert.ok(!JSON.stringify(res).includes('wrong'), 'ต้องไม่คืนค่าคีย์');
+  // ถ้าอ่าน body ก่อนจะได้ 400 JSON ไม่ถูกต้อง
+  expectStatus(await call('POST', '/bookings', '{"room_id":', { apiKey: 'wrong' }), 401);
+});
+test('60 health ไม่ต้องมีคีย์', async () => {
+  expectStatus(await call('GET', '/health', undefined, { apiKey: null }), 200);
+});
+test('61 ตั้งหลายคีย์ใช้ได้ทุกคีย์ และไม่มีคีย์เลยต้องไม่เปิดให้ผ่าน', async () => {
+  const original = process.env.API_KEYS;
+  const status = async (apiKey) => (await call('GET', '/buildings', undefined, { apiKey })).status;
+  try {
+    process.env.API_KEYS = ' key-a , ,key-b';
+    assert.deepEqual([await status('key-a'), await status('key-b'), await status(original)], [200, 200, 401]);
+    process.env.API_KEYS = '';
+    assert.equal(await status('key-a'), 401);
+  } finally {
+    process.env.API_KEYS = original;
+  }
+});
+
+// ---------- external_ref ----------
+
+test('62 จองพร้อม external_ref และค้นได้เฉพาะที่ตรง', async () => {
+  const ref = `event-hub:pid:${YEAR}`;
+  const b = await book('01-10', '09:00', '10:00', { external_ref: `  ${ref} ` });
+  assert.equal(b.external_ref, ref);
+  await book('01-10', '10:00', '11:00', { external_ref: `${ref}:r2` });
+  assert.equal((await book('01-10', '11:00', '12:00')).external_ref, null);
+  assert.equal((await get(`/bookings/${b.booking_id}`)).data.external_ref, ref);
+
+  const found = await get(`/bookings?external_ref=${ref}&status=CONFIRMED&limit=100`);
+  assert.deepEqual(found.data.map((x) => x.booking_id), [b.booking_id]);
+  assert.equal(found.pagination.total, 1);
+  assert.equal((await get(`/bookings?external_ref=${ref.toUpperCase()}`)).data.length, 0);
+  assert.equal((await get(`/bookings?external_ref=${ref}&status=PENDING`)).data.length, 0);
+});
+test('63 ชุดจองซ้ำเก็บ external_ref ทั้งชุดและทุกครั้ง', async () => {
+  const ref = 'event-hub:pid:series';
+  const input = { frequency: 'DAILY', start_date: day('01-11'), end_date: day('01-13') };
+  const { data } = await post('/recurrence-series', series({ ...input, external_ref: ref }), 201);
+  assert.equal(data.external_ref, ref);
+  assert.deepEqual(data.bookings.map((b) => b.external_ref), [ref, ref, ref]);
+  const read = (await get(`/recurrence-series/${data.series_id}`)).data;
+  assert.equal(read.external_ref, ref);
+  assert.ok(read.bookings.every((b) => b.external_ref === ref));
+  assert.equal((await get(`/bookings?external_ref=${ref}&limit=100`)).pagination.total, 3);
+  assert.equal((await post(`/recurrence-series/${data.series_id}/cancel`, BY, 200)).data.external_ref, ref);
+});
+test('64 external_ref ยาวเกิน 100 ตอบ 400', async () => {
+  const long = 'x'.repeat(101);
+  const res = await post('/bookings', booking('01-14', '09:00', '10:00', { external_ref: long }), 400);
+  assert.deepEqual(res.details, { field: 'external_ref' });
+  await post('/recurrence-series', series({ start_date: day('01-14'), occurrence_count: 1, external_ref: long }), 400);
+  await book('01-14', '09:00', '10:00', { external_ref: 'x'.repeat(100) });
+});
+test('65 PATCH external_ref 400', async () => {
+  const b = await book('01-15', '09:00', '10:00', { external_ref: 'a' });
+  const res = await patch(`/bookings/${b.booking_id}`, { ...BY, external_ref: 'b' }, 400);
+  assert.equal(res.error, 'มีฟิลด์ที่แก้ไขไม่ได้');
+  assert.deepEqual(res.details, { fields: ['external_ref'] });
+});
+
+// ---------- อาคาร ----------
+
+const code = (name) => `${CODE_PREFIX}${name}`;
+const createBuilding = async (name, extra = {}) => (await post('/buildings', {
+  building_code: code(name), building_name: 'อาคารทดสอบ', ...extra,
+}, 201)).data;
+const createRoom = async (name, extra = {}) => (await post('/rooms', {
+  building_id: 1, room_code: code(name), room_name: 'ห้องทดสอบ', floor: 1, capacity: 10, ...extra,
+}, 201)).data;
+
+test('66 สร้างและแก้อาคาร', async () => {
+  const b = await createBuilding('B1', { address: 'มมส.', total_floors: 5 });
+  assert.deepEqual([b.building_code, b.address, b.total_floors, b.is_active], [code('B1'), 'มมส.', 5, true]);
+  const url = `/buildings/${b.building_id}`;
+  const { data } = await patch(url, { building_name: 'ใหม่', address: null, total_floors: null, is_active: false }, 200);
+  assert.deepEqual(
+    [data.building_code, data.building_name, data.address, data.total_floors, data.is_active],
+    [code('B1'), 'ใหม่', null, null, false],
+  );
+  assert.deepEqual((await get(url)).data, data);
+});
+test('67 อาคาร ข้อมูลผิด', async () => {
+  const b = await createBuilding('B2');
+  await createBuilding('B3');
+  const url = `/buildings/${b.building_id}`;
+  await post('/buildings', { building_code: code('B2'), building_name: 'x' }, 409);
+  await patch(url, { building_code: code('B3') }, 409);
+  await patch('/buildings/999999', { building_name: 'x' }, 404);
+  assert.equal((await patch(url, { building_id: 9 }, 400)).error, 'มีฟิลด์ที่แก้ไขไม่ได้');
+  await patch(url, {}, 400);
+  await patch(url, undefined, 400);
+  await patch(url, { building_name: null }, 400);
+  await patch(url, { is_active: 'maybe' }, 400);
+  await post('/buildings', { building_code: 'x'.repeat(21), building_name: 'x' }, 400);
+  assert.deepEqual((await post('/buildings', {}, 400)).details.missing, ['building_code', 'building_name']);
+});
+
+// ---------- ห้อง ----------
+
+test('68 ห้องตัวอย่างมีผู้รับผิดชอบ และห้อง 8 ไม่มีอีเมล', async () => {
+  const rooms = (await get('/rooms')).data;
+  assert.equal(rooms.find((r) => r.room_id === 1).contact_email, 'room-a-0301@example.test');
+  const { data } = await get('/rooms/8');
+  assert.deepEqual([data.contact_name, data.contact_email, data.contact_phone], [null, null, null]);
+});
+test('69 สร้างห้อง ค่าตั้งต้นและผู้รับผิดชอบ', async () => {
+  const contact = { contact_name: 'ผู้ดูแล', contact_email: 'r@example.test', contact_phone: '043-111-222' };
+  const room = await createRoom('R1', { ...contact, floor: -1 });
+  assert.deepEqual(room, (await get(`/rooms/${room.room_id}`)).data);
+  const { building_code, floor, room_type, requires_approval, open_time, close_time, is_active, amenities } = room;
+  assert.deepEqual(
+    { building_code, floor, room_type, requires_approval, open_time, close_time, is_active, amenities },
+    {
+      building_code: 'BLD-A', floor: -1, room_type: 'MEETING', requires_approval: false,
+      open_time: '08:00:00', close_time: '18:00:00', is_active: true, amenities: [],
+    },
+  );
+  assert.equal(room.contact_email, contact.contact_email);
+
+  const cleared = await patch(`/rooms/${room.room_id}`, { contact_name: null, contact_email: null, contact_phone: null }, 200);
+  assert.deepEqual(
+    [cleared.data.room.contact_name, cleared.data.room.contact_email, cleared.data.room.contact_phone],
+    [null, null, null],
+  );
+});
+test('70 ห้อง ข้อมูลผิด', async () => {
+  const base = { building_id: 1, room_code: code('R2'), room_name: 'x', floor: 1, capacity: 5 };
+  assert.match((await post('/rooms', { ...base, open_time: '10:00', close_time: '10:00' }, 400)).error, /close_time/);
+  assert.deepEqual((await post('/rooms', { ...base, building_id: 999999 }, 400)).details, { field: 'building_id' });
+  await post('/rooms', { ...base, contact_email: 'ไม่ใช่อีเมล' }, 400);
+  await post('/rooms', { ...base, contact_phone: '0'.repeat(21) }, 400);
+  await post('/rooms', { ...base, capacity: 0 }, 400);
+  await post('/rooms', { ...base, floor: 1.5 }, 400);
+  await post('/rooms', { ...base, room_type: 'KITCHEN' }, 400);
+  await post('/rooms', { room_code: 'x' }, 400);
+
+  const url = `/rooms/${(await createRoom('R2')).room_id}`;
+  await post('/rooms', base, 409);
+  await patch(url, { open_time: '19:00' }, 400);
+  await patch(url, { building_id: 999999 }, 400);
+  await patch(url, { room_id: 5 }, 400);
+  await patch(url, {}, 400);
+  await patch('/rooms/999999', { room_name: 'x' }, 404);
+  const { data } = await patch(url, { building_id: 2, room_name: 'ย้ายอาคาร' }, 200);
+  assert.deepEqual([data.room.building_code, data.room.room_name], ['BLD-B', 'ย้ายอาคาร']);
+});
+test('71 affected_bookings ครบ 3 เงื่อนไข และไม่ยกเลิกการจองให้', async () => {
+  const { room_id } = await createRoom('R3', { capacity: 20 });
+  const slot = async (from, to, people) =>
+    (await book('01-20', from, to, { room_id, attendee_count: people })).booking_id;
+  const early = await slot('08:00', '09:00', 5);
+  const big = await slot('10:00', '11:00', 15);
+  const late = await slot('17:00', '18:00', 5);
+  const cancelled = await slot('12:00', '13:00', 15);
+  await post(`/bookings/${cancelled}/cancel`, BY, 200);
+  // การจองที่ผ่านไปแล้วสร้างผ่าน API ไม่ได้ จึงใส่ตรงในฐานทดสอบ
+  await query(
+    `INSERT INTO bookings (booking_no, room_id, organizer_name, organizer_email, title,
+                           start_at, end_at, attendee_count, status)
+     VALUES ('TEST-PAST', $1, 'x', $2, 'x', '2020-01-06 08:00+07', '2020-01-06 18:00+07', 20, 'CONFIRMED')`,
+    [room_id, EMAIL],
+  );
+  const affected = async (body) =>
+    (await patch(`/rooms/${room_id}`, body, 200)).data.affected_bookings.map((b) => b.booking_id);
+
+  assert.deepEqual(await affected({ room_name: 'ชื่อใหม่' }), []);
+  assert.deepEqual(await affected({ capacity: 15 }), []);
+  assert.deepEqual(await affected({ capacity: 10 }), [big]);
+  assert.deepEqual(await affected({ capacity: 20, open_time: '09:00' }), [early]);
+  assert.deepEqual(await affected({ open_time: '08:00', close_time: '17:30' }), [late]);
+  assert.deepEqual(await affected({ close_time: '18:00', is_active: false }), [early, big, late]);
+  assert.deepEqual(await affected({ room_name: 'ปิดอยู่แต่แก้แค่ชื่อ' }), []);
+  assert.equal((await get(`/bookings/${early}`)).data.status, 'CONFIRMED');
+});
+
+// ---------- อุปกรณ์ ----------
+
+test('72 สร้างและแก้อุปกรณ์ แต่แก้ amenity_code ไม่ได้', async () => {
+  const amenity_code = `${AMENITY_PREFIX}LASER`;
+  const { data } = await post('/amenities', { amenity_code, amenity_name: 'เลเซอร์' }, 201);
+  assert.deepEqual([data.amenity_code, data.is_active], [amenity_code, true]);
+  const url = `/amenities/${data.amenity_id}`;
+  const updated = (await patch(url, { amenity_name: 'พอยน์เตอร์', is_active: false }, 200)).data;
+  assert.deepEqual([updated.amenity_name, updated.is_active], ['พอยน์เตอร์', false]);
+  await patch(url, { amenity_code: 'X' }, 400);
+  await patch(url, {}, 400);
+  await patch('/amenities/999999', { amenity_name: 'x' }, 404);
+  await post('/amenities', { amenity_code, amenity_name: 'x' }, 409);
+  await post('/amenities', { amenity_code: 'test-lower', amenity_name: 'x' }, 400);
+});
+test('73 PUT อุปกรณ์ของห้องแทนทั้งชุด', async () => {
+  const { room_id } = await createRoom('R4');
+  const url = `/rooms/${room_id}/amenities`;
+  const first = await put(url, { amenities: [{ amenity_id: 4 }, { amenity_id: 1, quantity: 2, note: 'จอซ้าย-ขวา' }] }, 200);
+  assert.deepEqual(first.data, [
+    { amenity_id: 1, amenity_code: 'PROJECTOR', amenity_name: 'โปรเจกเตอร์', quantity: 2, note: 'จอซ้าย-ขวา' },
+    { amenity_id: 4, amenity_code: 'WHITEBOARD', amenity_name: 'ไวท์บอร์ด', quantity: 1, note: null },
+  ]);
+  const ids = async () => (await get(`/rooms/${room_id}`)).data.amenities.map((a) => a.amenity_id);
+  await put(url, { amenities: [{ amenity_id: 2 }] }, 200);
+  assert.deepEqual(await ids(), [2]);
+
+  await put(url, { amenities: [{ amenity_id: 1 }, { amenity_id: 1 }] }, 400);
+  await put(url, { amenities: [{ amenity_id: 1 }, { amenity_id: 999999 }] }, 400);
+  await put(url, { amenities: [{ quantity: 1 }] }, 400);
+  await put(url, { amenities: 'x' }, 400);
+  await put(url, {}, 400);
+  assert.deepEqual(await ids(), [2], 'ล้มแล้วของเดิมต้องไม่เปลี่ยน');
+
+  assert.deepEqual((await put(url, { amenities: [] }, 200)).data, []);
+  assert.deepEqual(await ids(), []);
+  await put('/rooms/999999/amenities', { amenities: [] }, 404);
+});
+test('74 GET /rooms?include=amenities', async () => {
+  const { room_id } = await createRoom('R5');
+  const plain = (await get('/rooms')).data;
+  const full = (await get('/rooms?include=amenities')).data;
+  assert.ok(plain.every((r) => !('amenities' in r)));
+  assert.deepEqual(full.map(({ amenities, ...room }) => room), plain);
+  assert.deepEqual(full.find((r) => r.room_id === room_id).amenities, []);
+  for (const id of [1, 4]) {
+    assert.deepEqual(full.find((r) => r.room_id === id), (await get(`/rooms/${id}`)).data);
+  }
+  assert.deepEqual(roomIds(await get('/rooms?include=amenities&amenity=PROJECTOR,SOUND_SYSTEM')), [4, 6]);
+  await get('/rooms?include=bookings', 400);
+});
+
+// ---------- migration ----------
+
+test('75 รัน migration ซ้ำได้ และไม่ทับค่าที่ใส่เอง', async () => {
+  const { room_id } = await createRoom('R6');
+  const snapshot = async () => (await query('SELECT * FROM rooms ORDER BY room_id')).rows;
+  const beforeRun = await snapshot();
+  const script = path.join(__dirname, '..', 'scripts', 'migrate-db.js');
+  for (let round = 0; round < 2; round += 1) execFileSync(process.execPath, [script, '--test']);
+  assert.deepEqual(await snapshot(), beforeRun);
+  assert.equal((await get(`/rooms/${room_id}`)).data.contact_email, null);
+});
+
+// ---------- ผู้ใช้และสิทธิ์ ----------
+
+const PASSWORD = 'correct horse';
+const userEmail = (name) => `${USER_PREFIX}${name}@example.test`;
+const as = async (token, method, url, body, status) => expectStatus(await call(method, url, body, { token }), status);
+const login = async (name, password = PASSWORD) =>
+  call('POST', '/auth/login', { email: userEmail(name), password }, { apiKey: null });
+
+// สร้างบัญชีใหม่และล็อกอิน คืน { token, user_id, email }
+async function account(name, role) {
+  const user = await createUser({ email: userEmail(name), display_name: `คุณ ${name}`, role, password: PASSWORD });
+  const { data } = expectStatus(await login(name), 200);
+  return { ...user, token: data.token };
+}
+
+test('76 ล็อกอิน me และล็อกเอาต์', async () => {
+  const user = await account('login', 'USER');
+  const me = await as(user.token, 'GET', '/auth/me', undefined, 200);
+  assert.deepEqual(me.data, { user_id: user.user_id, email: user.email, display_name: 'คุณ login', role: 'USER' });
+  expectStatus(await call('POST', '/auth/login', { email: user.email.toUpperCase(), password: PASSWORD }, { apiKey: null }), 200);
+  await as(user.token, 'POST', '/auth/logout', undefined, 204);
+  assert.equal((await as(user.token, 'GET', '/rooms', undefined, 401)).details.reason, 'invalid_token');
+  const { rows } = await query('SELECT password_hash FROM users WHERE user_id = $1', [user.user_id]);
+  assert.ok(!rows[0].password_hash.includes(PASSWORD));
+});
+test('77 ล็อกอินผิด 401 เหมือนกันทุกกรณี และครบ 5 ครั้งถูกพัก 429', async () => {
+  await account('lock', 'USER');
+  const unknown = expectStatus(await login('nobody'), 401);
+  for (let i = 0; i < 5; i += 1) {
+    assert.deepEqual(expectStatus(await login('lock', 'wrong'), 401), unknown);
+  }
+  expectStatus(await login('lock'), 429);
+});
+test('78 เซสชันหมดอายุและบัญชีที่ถูกปิดใช้ไม่ได้', async () => {
+  const user = await account('expired', 'USER');
+  await query("UPDATE user_sessions SET expires_at = now() - interval '1 second' WHERE user_id = $1", [user.user_id]);
+  await as(user.token, 'GET', '/rooms', undefined, 401);
+  const { data } = expectStatus(await login('expired'), 200);
+  await query('UPDATE users SET is_active = FALSE WHERE user_id = $1', [user.user_id]);
+  await as(data.token, 'GET', '/rooms', undefined, 401);
+  expectStatus(await login('expired'), 401);
+});
+test('79 ผู้ใช้ทั่วไปจองและจัดการได้เฉพาะของตัวเอง', async () => {
+  const user = await account('owner', 'USER');
+  const input = { room_id: 1, title: 'ของฉัน', start_at: at('01-21', '09:00'), end_at: at('01-21', '10:00') };
+  const { data: mine } = await as(user.token, 'POST', '/bookings', input, 201);
+  assert.deepEqual([mine.organizer_email, mine.organizer_name], [user.email, 'คุณ owner']);
+  await as(user.token, 'POST', '/bookings', { ...input, organizer_email: EMAIL }, 403);
+
+  const other = await book('01-21', '11:00', '12:00');
+  const list = await as(user.token, 'GET', `/bookings?organizer_email=${EMAIL}`, undefined, 200);
+  assert.deepEqual(list.data.map((b) => b.booking_id), [mine.booking_id]);
+  await as(user.token, 'GET', `/bookings/${other.booking_id}`, undefined, 403);
+  await as(user.token, 'PATCH', `/bookings/${other.booking_id}`, { title: 'x' }, 403);
+  await as(user.token, 'POST', `/bookings/${other.booking_id}/cancel`, undefined, 403);
+  await as(user.token, 'PATCH', `/bookings/${mine.booking_id}`, { organizer_email: EMAIL }, 403);
+
+  await as(user.token, 'PATCH', `/bookings/${mine.booking_id}`, { title: 'แก้แล้ว', performed_by: 'ปลอมชื่อ' }, 200);
+  await as(user.token, 'POST', `/bookings/${mine.booking_id}/cancel`, undefined, 200);
+  const { logs } = (await get(`/bookings/${mine.booking_id}`)).data;
+  assert.deepEqual(logs.map((l) => l.action), ['CREATED', 'UPDATED', 'CANCELLED']);
+  assert.ok(logs.every((l) => l.performed_by === 'คุณ owner' && l.performed_by_user_id === user.user_id));
+});
+test('80 ชุดจองซ้ำตรวจเจ้าของเหมือนกัน', async () => {
+  const user = await account('series', 'USER');
+  const input = { frequency: 'DAILY', start_date: day('01-22'), occurrence_count: 2 };
+  const { data: other } = await post('/recurrence-series', series(input), 201);
+  await as(user.token, 'GET', `/recurrence-series/${other.series_id}`, undefined, 403);
+  await as(user.token, 'POST', `/recurrence-series/${other.series_id}/cancel`, undefined, 403);
+  const { organizer_name, organizer_email, ...own } = series({ ...input, start_time: '13:00', end_time: '14:00' });
+  const { data: mine } = await as(user.token, 'POST', '/recurrence-series', own, 201);
+  assert.equal(mine.bookings[0].organizer_email, user.email);
+  const cancelled = await as(user.token, 'POST', `/recurrence-series/${mine.series_id}/cancel`, undefined, 200);
+  assert.equal(cancelled.data.cancelled_count, 2);
+});
+test('81 สิทธิ์ตามบทบาท', async () => {
+  const user = await account('role-user', 'USER');
+  const approver = await account('role-approver', 'APPROVER');
+  const admin = await account('role-admin', 'ADMIN');
+  const pending = await book('01-24', '09:00', '10:00', { room_id: 3 });
+  const approve = `/bookings/${pending.booking_id}/approve`;
+  await as(user.token, 'POST', approve, undefined, 403);
+  await as(approver.token, 'GET', `/bookings/${pending.booking_id}`, undefined, 200);
+  assert.equal((await as(approver.token, 'POST', approve, undefined, 200)).data.reviewed_by, 'คุณ role-approver');
+  await as(approver.token, 'POST', `/bookings/${pending.booking_id}/cancel`, undefined, 403);
+
+  const adminOnly = [
+    ['POST', '/buildings'], ['PATCH', '/buildings/1'], ['POST', '/amenities'], ['PATCH', '/amenities/1'],
+    ['POST', '/rooms'], ['PATCH', '/rooms/1'], ['PUT', '/rooms/1/amenities'],
+    ['POST', '/blackouts'], ['DELETE', '/blackouts/1'],
+    ['GET', '/users'], ['POST', '/users'], ['PATCH', '/users/1'],
+    ['GET', '/notifications'], ['POST', '/notifications/1/retry'],
+  ];
+  for (const { token } of [user, approver]) {
+    for (const [method, url] of adminOnly) await as(token, method, url, method === 'GET' ? undefined : {}, 403);
+  }
+  await as(admin.token, 'POST', '/buildings', {}, 400); // ผ่านสิทธิ์แล้วจึงตรวจข้อมูล
+  await as(admin.token, 'POST', `/bookings/${pending.booking_id}/cancel`, undefined, 200);
+});
+test('82 ผู้ดูแลจัดการบัญชี และ API key จัดการบัญชีไม่ได้', async () => {
+  const admin = await account('admin', 'ADMIN');
+  const input = { email: userEmail('new').toUpperCase(), display_name: 'ใหม่', password: PASSWORD };
+  const { data } = await as(admin.token, 'POST', '/users', input, 201);
+  assert.deepEqual([data.email, data.role, 'password_hash' in data], [userEmail('new'), 'USER', false]);
+  await as(admin.token, 'POST', '/users', input, 409);
+  await as(admin.token, 'POST', '/users', { ...input, email: userEmail('short'), password: '1234' }, 400);
+  await as(admin.token, 'PATCH', `/users/${admin.user_id}`, { role: 'USER' }, 400);
+  await as(admin.token, 'PATCH', '/users/999999', { display_name: 'x' }, 404);
+
+  const { data: session } = expectStatus(await login('new'), 200);
+  const url = `/users/${data.user_id}`;
+  assert.equal((await as(admin.token, 'PATCH', url, { role: 'APPROVER' }, 200)).data.role, 'APPROVER');
+  await as(session.token, 'GET', '/auth/me', undefined, 200);
+  await as(admin.token, 'PATCH', url, { password: 'another password' }, 200);
+  await as(session.token, 'GET', '/auth/me', undefined, 401);
+
+  for (const path of ['/users', '/auth/me']) await get(path, 403);
+});
+test('83 เปลี่ยนรหัสผ่านแล้วเซสชันอื่นหลุด', async () => {
+  const user = await account('password', 'USER');
+  const other = expectStatus(await login('password'), 200).data;
+  const url = '/auth/change-password';
+  await as(user.token, 'POST', url, { current_password: 'wrong', new_password: 'new password' }, 400);
+  await as(user.token, 'POST', url, { current_password: PASSWORD, new_password: 'new password' }, 204);
+  await as(user.token, 'GET', '/auth/me', undefined, 200);
+  await as(other.token, 'GET', '/auth/me', undefined, 401);
+  expectStatus(await login('password', 'new password'), 200);
+});
+
+// ---------- webhook ----------
+
+async function withEnv(values, work) {
+  Object.assign(process.env, values);
+  try {
+    return await work();
+  } finally {
+    for (const name of Object.keys(values)) delete process.env[name];
+  }
+}
+const listen = (server) => new Promise((resolve) => {
+  server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+});
+const notificationsOf = async (bookingId) =>
+  (await query('SELECT * FROM notifications WHERE booking_id = $1 ORDER BY notification_id', [bookingId])).rows;
+
+test('84 webhook ส่งพร้อมลายเซ็น และส่งซ้ำเมื่อปลายทางล้มเหลว', async () => {
+  const received = [];
+  let status = 500;
+  const target = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => { received.push({ headers: req.headers, body }); res.writeHead(status).end(); });
+  });
+  const port = await listen(target);
+  const env = { WEBHOOK_URL: `http://127.0.0.1:${port}/hook`, WEBHOOK_SECRET: 'secret' };
+  try {
+    await withEnv(env, async () => {
+      const ref = 'event-hub:pid:84';
+      const b = await book('01-25', '09:00', '10:00', { room_id: 3, external_ref: ref });
+      await processQueue();
+      assert.equal(received.length, 0, 'การสร้างไม่ส่ง webhook');
+
+      await post(`/bookings/${b.booking_id}/reject`, { ...BY, review_note: 'ไม่ว่าง' }, 200);
+      await processQueue();
+      let [item] = await notificationsOf(b.booking_id);
+      assert.deepEqual([item.status, item.attempts, item.last_error], ['PENDING', 1, 'ปลายทางตอบ 500']);
+      await processQueue();
+      assert.equal(received.length, 1, 'ยังไม่ถึงเวลาลองใหม่');
+
+      status = 200;
+      await query('UPDATE notifications SET next_attempt_at = now() WHERE notification_id = $1', [item.notification_id]);
+      await processQueue();
+      [item] = await notificationsOf(b.booking_id);
+      assert.equal(item.status, 'SENT');
+
+      const { headers, body } = received[1];
+      const expected = crypto.createHmac('sha256', 'secret')
+        .update(`${headers['x-webhook-timestamp']}.${body}`).digest('hex');
+      assert.equal(headers['x-webhook-signature'], `sha256=${expected}`);
+      const event = JSON.parse(body);
+      assert.equal(event.event, 'booking.rejected');
+      assert.equal(event.event_id, JSON.parse(received[0].body).event_id, 'ส่งซ้ำใช้ event_id เดิม');
+      assert.deepEqual(
+        [event.data.booking_id, event.data.external_ref, event.data.status, event.data.review_note],
+        [b.booking_id, ref, 'REJECTED', 'ไม่ว่าง'],
+      );
+
+      const s = (await post('/recurrence-series', series({
+        frequency: 'DAILY', start_date: day('01-26'), occurrence_count: 2, external_ref: ref,
+      }), 201)).data;
+      received.length = 0;
+      await post(`/recurrence-series/${s.series_id}/cancel`, BY, 200);
+      await processQueue();
+      assert.deepEqual(received.map((r) => JSON.parse(r.body).event), ['booking.cancelled', 'booking.cancelled']);
+    });
+  } finally {
+    target.closeAllConnections();
+    target.close();
+  }
+});
+test('85 ลองครบแล้วเป็น FAILED และผู้ดูแลสั่งส่งใหม่ได้', async () => {
+  await withEnv({ WEBHOOK_URL: 'http://127.0.0.1:1/', WEBHOOK_SECRET: 'secret' }, async () => {
+    const b = await book('01-28', '09:00', '10:00', { external_ref: 'event-hub:pid:85' });
+    await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
+    await query('UPDATE notifications SET attempts = 7 WHERE booking_id = $1', [b.booking_id]);
+    await processQueue();
+    const [item] = await notificationsOf(b.booking_id);
+    assert.deepEqual([item.status, item.attempts], ['FAILED', 8]);
+    const failed = await get('/notifications?status=FAILED');
+    assert.ok(failed.data.some((x) => x.notification_id === item.notification_id));
+    const url = `/notifications/${item.notification_id}/retry`;
+    assert.equal((await post(url, undefined, 200)).data.status, 'PENDING');
+    await post(url, undefined, 404);
+  });
+});
+test('86 การจองที่ไม่มี external_ref ไม่ส่ง webhook', async () => {
+  await withEnv({ WEBHOOK_URL: 'http://127.0.0.1:1/', WEBHOOK_SECRET: 'secret' }, async () => {
+    const b = await book('01-29', '09:00', '10:00');
+    await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
+    assert.deepEqual(await notificationsOf(b.booking_id), []);
+  });
+});
+test('87 ไม่ได้ตั้งค่า webhook จะไม่มีรายการค้างในคิว', async () => {
+  const b = await book('01-30', '09:00', '10:00', { external_ref: 'event-hub:pid:87' });
+  await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
+  assert.deepEqual(await notificationsOf(b.booking_id), []);
 });

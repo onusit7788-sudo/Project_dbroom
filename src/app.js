@@ -1,10 +1,17 @@
 const express = require('express');
+const { authenticate } = require('./auth');
 const { HttpError, toHttpError } = require('./errors');
 
 const app = express();
 app.disable('x-powered-by');
+// ต้องอยู่ก่อน express.json() คำขอที่ไม่ได้รับอนุญาตจะไม่ถูกอ่าน body
+app.use('/api', authenticate);
 app.use(express.json());
 
+const { auth, users } = require('./routes/users');
+app.use('/api/auth', auth);
+app.use('/api/users', users);
+app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api', require('./routes/catalog'));
 app.use('/api/rooms', require('./routes/rooms'));
 app.use('/api/bookings', require('./routes/bookings'));

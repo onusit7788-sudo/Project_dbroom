@@ -1,7 +1,9 @@
 const { Router } = require('express');
+const { assertCanView, assertCanManage, performerOf, withOrganizer } = require('../auth');
 const { query, withTransaction } = require('../db');
 const { HttpError, toHttpError } = require('../errors');
 const bookings = require('../services/bookings');
+const { notifyBooking } = require('../services/notifications');
 const { WEEKDAYS, weekdayOf, listOccurrences } = require('../services/occurrences');
 const v = require('../validate');
 
@@ -23,6 +25,7 @@ const FIELDS = {
   occurrence_count: v.smallint,
   start_time: v.time,
   end_time: v.time,
+  external_ref: v.maxText(100),
 };
 const REQUIRED = [
   'room_id', 'organizer_name', 'organizer_email', 'title',
@@ -43,7 +46,7 @@ const isDateConflict = (err) =>
   err.code === '23P01' || (err.code === 'P0001' && /is blacked out/.test(err.message));
 
 router.post('/', async (req, res) => {
-  const input = v.read(req.body, FIELDS, REQUIRED);
+  const input = v.read(withOrganizer(req), FIELDS, REQUIRED);
   if (!input.end_date && !input.occurrence_count) {
     throw new HttpError(400, 'ต้องระบุ end_date หรือ occurrence_count อย่างน้อยหนึ่งค่า');
   }
@@ -66,13 +69,13 @@ router.post('/', async (req, res) => {
     const { rows: [series] } = await client.query(
       `INSERT INTO recurrence_series
          (room_id, organizer_name, organizer_email, title, frequency, interval_value, by_weekday,
-          start_date, end_date, occurrence_count, start_time, end_time)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          start_date, end_date, occurrence_count, start_time, end_time, external_ref)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
       [
         input.room_id, input.organizer_name, input.organizer_email, input.title, input.frequency,
         interval, weekdays?.join(',') ?? null, input.start_date, input.end_date,
-        input.occurrence_count, input.start_time, input.end_time,
+        input.occurrence_count, input.start_time, input.end_time, input.external_ref,
       ],
     );
 
@@ -91,6 +94,7 @@ router.post('/', async (req, res) => {
             start_at: at(date, input.start_time), end_at: at(date, input.end_time),
           },
           yymmOf(date),
+          req.actor,
           {
             remark: 'สร้างจากชุดการจองซ้ำ',
             changes: { series_id: series.series_id, occurrence: index + 1 },
@@ -120,24 +124,23 @@ router.get('/:id', async (req, res) => {
   const id = v.integer(req.params.id, 'id');
   const { rows } = await query('SELECT * FROM recurrence_series WHERE series_id = $1', [id]);
   if (!rows[0]) throw new HttpError(404, 'ไม่พบชุดการจองซ้ำ');
+  assertCanView(req.actor, rows[0]);
   const list = await query('SELECT * FROM bookings WHERE series_id = $1 ORDER BY start_at', [id]);
   res.json({ data: { ...rows[0], bookings: list.rows } });
 });
 
 router.post('/:id/cancel', async (req, res) => {
   const id = v.integer(req.params.id, 'id');
-  const { performed_by, cancel_reason } = v.read(
-    req.body,
-    { performed_by: v.text, cancel_reason: v.text },
-    ['performed_by'],
-  );
+  const performer = performerOf(req);
+  const { cancel_reason } = v.read(req.body, { cancel_reason: v.text });
 
   const data = await withTransaction(async (client) => {
     const { rows: [series] } = await client.query(
-      'SELECT status FROM recurrence_series WHERE series_id = $1 FOR UPDATE',
+      'SELECT status, organizer_email FROM recurrence_series WHERE series_id = $1 FOR UPDATE',
       [id],
     );
     if (!series) throw new HttpError(404, 'ไม่พบชุดการจองซ้ำ');
+    assertCanManage(performer.actor, series);
     if (series.status !== 'ACTIVE') {
       throw new HttpError(409, `ยกเลิกชุดการจองสถานะ ${series.status} ไม่ได้`, { status: series.status });
     }
@@ -147,7 +150,7 @@ router.post('/:id/cancel', async (req, res) => {
       [id],
     );
     // ยกเลิกเฉพาะครั้งที่ยังไม่เริ่ม และเขียน log ของทุกรายการในคำสั่งเดียว
-    const { rowCount } = await client.query(
+    const { rows: logged } = await client.query(
       `WITH target AS (
          SELECT booking_id, status FROM bookings
          WHERE series_id = $1 AND status IN ('PENDING','CONFIRMED') AND start_at > now()
@@ -159,13 +162,18 @@ router.post('/:id/cancel', async (req, res) => {
          RETURNING b.booking_id, t.status AS old_status
        )
        INSERT INTO booking_logs
-         (booking_id, action, old_status, new_status, performed_by, remark, changes)
+         (booking_id, action, old_status, new_status, performed_by, remark, changes, performed_by_user_id)
        SELECT booking_id, 'CANCELLED', old_status, 'CANCELLED', $2::varchar,
-              COALESCE($3::varchar, 'ยกเลิกทั้งชุดการจองซ้ำ'), jsonb_build_object('series_id', $1::int)
-       FROM cancelled`,
-      [id, performed_by, cancel_reason],
+              COALESCE($3::varchar, 'ยกเลิกทั้งชุดการจองซ้ำ'), jsonb_build_object('series_id', $1::int), $4::int
+       FROM cancelled RETURNING booking_id`,
+      [id, performer.name, cancel_reason, performer.userId],
     );
-    return { ...updated, cancelled_count: rowCount };
+    const { rows: cancelled } = await client.query(
+      'SELECT * FROM bookings WHERE booking_id = ANY($1::bigint[]) ORDER BY start_at',
+      [logged.map((log) => log.booking_id)],
+    );
+    for (const booking of cancelled) await notifyBooking(client, 'cancelled', booking, performer.name);
+    return { ...updated, cancelled_count: cancelled.length };
   });
   res.json({ data });
 });
