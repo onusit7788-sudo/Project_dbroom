@@ -74,13 +74,14 @@ async function insertBooking(client, booking, yymm, { remark, changes }) {
   const { rows } = await client.query(
     `INSERT INTO bookings
        (booking_no, room_id, organizer_name, organizer_email, organizer_phone, series_id,
-        title, description, start_at, end_at, attendee_count, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        title, description, start_at, end_at, attendee_count, status, external_ref)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      RETURNING *`,
     [
       bookingNo, booking.room_id, booking.organizer_name, booking.organizer_email,
       booking.organizer_phone, booking.series_id ?? null, booking.title, booking.description,
       booking.start_at, booking.end_at, booking.attendee_count ?? 1, booking.status,
+      booking.external_ref ?? null,
     ],
   );
   await writeLog(client, {

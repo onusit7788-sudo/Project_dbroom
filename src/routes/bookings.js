@@ -18,6 +18,8 @@ const FIELDS = {
   end_at: v.timestamp,
   attendee_count: v.smallint,
 };
+// external_ref กำหนดได้ตอนสร้างเท่านั้น จึงไม่อยู่ใน FIELDS ที่ใช้ตรวจ PATCH
+const CREATE_FIELDS = { ...FIELDS, external_ref: v.maxText(100) };
 const REQUIRED = ['room_id', 'organizer_name', 'organizer_email', 'title', 'start_at', 'end_at'];
 const NULLABLE = ['organizer_phone', 'description'];
 
@@ -26,6 +28,7 @@ router.get('/', async (req, res) => {
     room_id: v.integer,
     status: v.oneOf(...STATUSES),
     organizer_email: v.text,
+    external_ref: v.maxText(100),
     from: v.date,
     to: v.date,
     page: v.integer,
@@ -41,12 +44,15 @@ router.get('/', async (req, res) => {
       AND ($2::text IS NULL OR status = $2)
       AND ($3::text IS NULL OR lower(organizer_email) = lower($3))
       AND ($4::date IS NULL OR start_at >= $4::date)
-      AND ($5::date IS NULL OR start_at < $5::date + 1)`;
-  const params = [filter.room_id, filter.status, filter.organizer_email, filter.from, filter.to];
+      AND ($5::date IS NULL OR start_at < $5::date + 1)
+      AND ($6::text IS NULL OR external_ref = $6)`;
+  const params = [
+    filter.room_id, filter.status, filter.organizer_email, filter.from, filter.to, filter.external_ref,
+  ];
 
   const total = await query(`SELECT COUNT(*) AS total FROM bookings ${where}`, params);
   const { rows } = await query(
-    `SELECT * FROM bookings ${where} ORDER BY start_at, booking_id LIMIT $6 OFFSET $7::bigint`,
+    `SELECT * FROM bookings ${where} ORDER BY start_at, booking_id LIMIT $7 OFFSET $8::bigint`,
     [...params, limit, (page - 1) * limit],
   );
   res.json({ data: rows, pagination: { page, limit, total: total.rows[0].total } });
@@ -64,7 +70,7 @@ router.get('/:id', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  const booking = await service.createBooking(v.read(req.body, FIELDS, REQUIRED));
+  const booking = await service.createBooking(v.read(req.body, CREATE_FIELDS, REQUIRED));
   res.status(201).json({ data: booking });
 });
 
@@ -72,17 +78,7 @@ router.patch('/:id', async (req, res) => {
   const id = v.bigint(req.params.id, 'id');
   const { performed_by } = v.read(req.body, { performed_by: v.text }, ['performed_by']);
 
-  const names = Object.keys(req.body).filter((name) => name !== 'performed_by');
-  const unknown = names.filter((name) => !Object.hasOwn(FIELDS, name));
-  if (unknown.length) throw new HttpError(400, 'มีฟิลด์ที่แก้ไขไม่ได้', { fields: unknown });
-  if (!names.length) throw new HttpError(400, 'ต้องส่งฟิลด์ที่ต้องการแก้อย่างน้อย 1 ฟิลด์');
-
-  const patch = {};
-  for (const name of names) {
-    const value = req.body[name];
-    const clears = NULLABLE.includes(name) && (value === null || value === '');
-    patch[name] = clears ? null : FIELDS[name](value, name);
-  }
+  const patch = v.readPatch(req.body, FIELDS, NULLABLE, ['performed_by']);
   res.json({ data: await service.updateBooking(id, patch, performed_by) });
 });
 

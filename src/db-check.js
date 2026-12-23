@@ -3,6 +3,12 @@ const TABLES = [
   'recurrence_series', 'bookings', 'booking_logs',
 ];
 
+// คอลัมน์ที่เพิ่มโดย database/migrations
+const MIGRATED_COLUMNS = [
+  'rooms.contact_name', 'rooms.contact_email', 'rooms.contact_phone',
+  'bookings.external_ref', 'recurrence_series.external_ref',
+];
+
 // แปลสาเหตุที่ต่อฐานข้อมูลไม่ได้เป็นวิธีแก้ คืน null ถ้าไม่รู้จัก
 function explainConnectionError(err) {
   const { PGHOST = 'localhost', PGPORT = '5432', PGUSER = '(ไม่ได้ตั้งค่า)' } = process.env;
@@ -34,4 +40,15 @@ async function findMissingTables(db) {
   return rows.map((row) => row.name);
 }
 
-module.exports = { TABLES, explainConnectionError, findMissingTables };
+async function findMissingColumns(db) {
+  const { rows } = await db.query(
+    `SELECT name FROM unnest($1::text[]) AS name
+     WHERE NOT EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'booking' AND table_name || '.' || column_name = name)`,
+    [MIGRATED_COLUMNS],
+  );
+  return rows.map((row) => row.name);
+}
+
+module.exports = { TABLES, explainConnectionError, findMissingTables, findMissingColumns };

@@ -1,8 +1,11 @@
 const express = require('express');
+const { requireApiKey } = require('./auth');
 const { HttpError, toHttpError } = require('./errors');
 
 const app = express();
 app.disable('x-powered-by');
+// ต้องอยู่ก่อน express.json() คำขอที่ไม่ได้รับอนุญาตจะไม่ถูกอ่าน body
+app.use('/api', requireApiKey);
 app.use(express.json());
 
 app.use('/api', require('./routes/catalog'));

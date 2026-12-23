@@ -19,6 +19,15 @@ function integer(value, field, max = INT_MAX) {
   return number;
 }
 
+// เลขชั้น: ชั้นใต้ดินเป็น 0 หรือติดลบได้
+function floor(value, field) {
+  const number = typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(number) || Math.abs(number) > SMALLINT_MAX) {
+    throw invalid(field, 'ต้องเป็นจำนวนเต็ม');
+  }
+  return number;
+}
+
 const smallint = (value, field) => integer(value, field, SMALLINT_MAX);
 const bigint = (value, field) => integer(value, field, Number.MAX_SAFE_INTEGER);
 
@@ -28,6 +37,22 @@ function text(value, field) {
   }
   return value.trim();
 }
+
+// นับเป็นตัวอักษรแบบเดียวกับ VARCHAR ของฐานข้อมูล
+function assertLength(value, field, max) {
+  if ([...value].length > max) throw invalid(field, `ต้องยาวไม่เกิน ${max} ตัวอักษร`);
+  return value;
+}
+
+const maxText = (max) => (value, field) => assertLength(text(value, field), field, max);
+const maxEmail = (max) => (value, field) => assertLength(email(value, field), field, max);
+
+// รหัสอ้างอิง เช่น TV_SCREEN
+const code = (max) => (value, field) => {
+  const result = maxText(max)(value, field);
+  if (!/^[A-Z0-9_]+$/.test(result)) throw invalid(field, 'ใช้ได้เฉพาะ A-Z, 0-9 และ _');
+  return result;
+};
 
 function email(value, field) {
   const result = text(value, field);
@@ -43,6 +68,8 @@ function oneOf(...allowed) {
 }
 
 const boolean = (value, field) => oneOf('true', 'false')(value, field) === 'true';
+// สำหรับ body แบบ JSON ซึ่งส่ง true/false จริงได้
+const bool = (value, field) => (typeof value === 'boolean' ? value : boolean(value, field));
 
 function date(value, field) {
   const ok = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -90,6 +117,23 @@ function read(source, spec, required = []) {
   return result;
 }
 
+// อ่าน body ของ PATCH: คืนเฉพาะฟิลด์ที่ส่งมา ฟิลด์ใน nullable ล้างค่าด้วย null หรือ '' ได้
+// ignore คือฟิลด์ที่ route ตรวจเองแล้ว เช่น performed_by
+function readPatch(body, spec, nullable = [], ignore = []) {
+  const input = body ?? {};
+  const names = Object.keys(input).filter((name) => !ignore.includes(name));
+  const unknown = names.filter((name) => !Object.hasOwn(spec, name));
+  if (unknown.length) throw new HttpError(400, 'มีฟิลด์ที่แก้ไขไม่ได้', { fields: unknown });
+  if (!names.length) throw new HttpError(400, 'ต้องส่งฟิลด์ที่ต้องการแก้อย่างน้อย 1 ฟิลด์');
+
+  const patch = {};
+  for (const name of names) {
+    const clears = nullable.includes(name) && (input[name] === null || input[name] === '');
+    patch[name] = clears ? null : spec[name](input[name], name);
+  }
+  return patch;
+}
+
 function assertTimeOrder(startAt, endAt) {
   if (Date.parse(endAt) <= Date.parse(startAt)) {
     throw new HttpError(400, 'เวลาสิ้นสุดต้องอยู่หลังเวลาเริ่ม');
@@ -107,6 +151,6 @@ function assertNotPast(startAt) {
 }
 
 module.exports = {
-  integer, smallint, bigint, text, email, oneOf, boolean, date, time, timestamp,
-  read, assertTimeOrder, assertDateRange, assertNotPast,
+  integer, smallint, bigint, floor, text, maxText, code, email, maxEmail, oneOf, boolean, bool,
+  date, time, timestamp, read, readPatch, assertTimeOrder, assertDateRange, assertNotPast,
 };

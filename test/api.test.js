@@ -1,6 +1,10 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { EMAIL, BLACKOUT_BY, start, stop, call, query } = require('./helpers');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const {
+  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, start, stop, call, query,
+} = require('./helpers');
 
 before(start);
 after(stop);
@@ -390,4 +394,259 @@ test('56 จองเวลาที่ผ่านไปแล้ว 400', asyn
 test('57 ย้ายการจองที่ยืนยันแล้วไปห้องที่ต้องอนุมัติ 409', async () => {
   const b = await book('12-01', '09:00', '10:00');
   await patch(`/bookings/${b.booking_id}`, { ...BY, room_id: 3 }, 409);
+});
+
+// ---------- API key ----------
+
+const put = async (url, body, status) => expectStatus(await call('PUT', url, body), status);
+
+test('58 ไม่ส่งคีย์ 401 missing_api_key', async () => {
+  for (const [method, url] of [['GET', '/rooms'], ['POST', '/bookings'], ['GET', '/unknown']]) {
+    const res = expectStatus(await call(method, url, undefined, { apiKey: null }), 401);
+    assert.equal(res.error, 'ไม่ได้รับอนุญาต ต้องส่ง API key ใน header x-api-key');
+    assert.deepEqual(res.details, { reason: 'missing_api_key' });
+  }
+});
+test('59 คีย์ผิด 401 invalid_api_key และไม่อ่าน body', async () => {
+  const res = expectStatus(await call('GET', '/rooms', undefined, { apiKey: 'wrong' }), 401);
+  assert.deepEqual(res.details, { reason: 'invalid_api_key' });
+  assert.ok(!JSON.stringify(res).includes('wrong'), 'ต้องไม่คืนค่าคีย์');
+  // ถ้าอ่าน body ก่อนจะได้ 400 JSON ไม่ถูกต้อง
+  expectStatus(await call('POST', '/bookings', '{"room_id":', { apiKey: 'wrong' }), 401);
+});
+test('60 health ไม่ต้องมีคีย์', async () => {
+  expectStatus(await call('GET', '/health', undefined, { apiKey: null }), 200);
+});
+test('61 ตั้งหลายคีย์ใช้ได้ทุกคีย์ และไม่มีคีย์เลยต้องไม่เปิดให้ผ่าน', async () => {
+  const original = process.env.API_KEYS;
+  const status = async (apiKey) => (await call('GET', '/buildings', undefined, { apiKey })).status;
+  try {
+    process.env.API_KEYS = ' key-a , ,key-b';
+    assert.deepEqual([await status('key-a'), await status('key-b'), await status(original)], [200, 200, 401]);
+    process.env.API_KEYS = '';
+    assert.equal(await status('key-a'), 401);
+  } finally {
+    process.env.API_KEYS = original;
+  }
+});
+
+// ---------- external_ref ----------
+
+test('62 จองพร้อม external_ref และค้นได้เฉพาะที่ตรง', async () => {
+  const ref = `event-hub:pid:${YEAR}`;
+  const b = await book('01-10', '09:00', '10:00', { external_ref: `  ${ref} ` });
+  assert.equal(b.external_ref, ref);
+  await book('01-10', '10:00', '11:00', { external_ref: `${ref}:r2` });
+  assert.equal((await book('01-10', '11:00', '12:00')).external_ref, null);
+  assert.equal((await get(`/bookings/${b.booking_id}`)).data.external_ref, ref);
+
+  const found = await get(`/bookings?external_ref=${ref}&status=CONFIRMED&limit=100`);
+  assert.deepEqual(found.data.map((x) => x.booking_id), [b.booking_id]);
+  assert.equal(found.pagination.total, 1);
+  assert.equal((await get(`/bookings?external_ref=${ref.toUpperCase()}`)).data.length, 0);
+  assert.equal((await get(`/bookings?external_ref=${ref}&status=PENDING`)).data.length, 0);
+});
+test('63 ชุดจองซ้ำเก็บ external_ref ทั้งชุดและทุกครั้ง', async () => {
+  const ref = 'event-hub:pid:series';
+  const input = { frequency: 'DAILY', start_date: day('01-11'), end_date: day('01-13') };
+  const { data } = await post('/recurrence-series', series({ ...input, external_ref: ref }), 201);
+  assert.equal(data.external_ref, ref);
+  assert.deepEqual(data.bookings.map((b) => b.external_ref), [ref, ref, ref]);
+  const read = (await get(`/recurrence-series/${data.series_id}`)).data;
+  assert.equal(read.external_ref, ref);
+  assert.ok(read.bookings.every((b) => b.external_ref === ref));
+  assert.equal((await get(`/bookings?external_ref=${ref}&limit=100`)).pagination.total, 3);
+  assert.equal((await post(`/recurrence-series/${data.series_id}/cancel`, BY, 200)).data.external_ref, ref);
+});
+test('64 external_ref ยาวเกิน 100 ตอบ 400', async () => {
+  const long = 'x'.repeat(101);
+  const res = await post('/bookings', booking('01-14', '09:00', '10:00', { external_ref: long }), 400);
+  assert.deepEqual(res.details, { field: 'external_ref' });
+  await post('/recurrence-series', series({ start_date: day('01-14'), occurrence_count: 1, external_ref: long }), 400);
+  await book('01-14', '09:00', '10:00', { external_ref: 'x'.repeat(100) });
+});
+test('65 PATCH external_ref 400', async () => {
+  const b = await book('01-15', '09:00', '10:00', { external_ref: 'a' });
+  const res = await patch(`/bookings/${b.booking_id}`, { ...BY, external_ref: 'b' }, 400);
+  assert.equal(res.error, 'มีฟิลด์ที่แก้ไขไม่ได้');
+  assert.deepEqual(res.details, { fields: ['external_ref'] });
+});
+
+// ---------- อาคาร ----------
+
+const code = (name) => `${CODE_PREFIX}${name}`;
+const createBuilding = async (name, extra = {}) => (await post('/buildings', {
+  building_code: code(name), building_name: 'อาคารทดสอบ', ...extra,
+}, 201)).data;
+const createRoom = async (name, extra = {}) => (await post('/rooms', {
+  building_id: 1, room_code: code(name), room_name: 'ห้องทดสอบ', floor: 1, capacity: 10, ...extra,
+}, 201)).data;
+
+test('66 สร้างและแก้อาคาร', async () => {
+  const b = await createBuilding('B1', { address: 'มมส.', total_floors: 5 });
+  assert.deepEqual([b.building_code, b.address, b.total_floors, b.is_active], [code('B1'), 'มมส.', 5, true]);
+  const url = `/buildings/${b.building_id}`;
+  const { data } = await patch(url, { building_name: 'ใหม่', address: null, total_floors: null, is_active: false }, 200);
+  assert.deepEqual(
+    [data.building_code, data.building_name, data.address, data.total_floors, data.is_active],
+    [code('B1'), 'ใหม่', null, null, false],
+  );
+  assert.deepEqual((await get(url)).data, data);
+});
+test('67 อาคาร ข้อมูลผิด', async () => {
+  const b = await createBuilding('B2');
+  await createBuilding('B3');
+  const url = `/buildings/${b.building_id}`;
+  await post('/buildings', { building_code: code('B2'), building_name: 'x' }, 409);
+  await patch(url, { building_code: code('B3') }, 409);
+  await patch('/buildings/999999', { building_name: 'x' }, 404);
+  assert.equal((await patch(url, { building_id: 9 }, 400)).error, 'มีฟิลด์ที่แก้ไขไม่ได้');
+  await patch(url, {}, 400);
+  await patch(url, undefined, 400);
+  await patch(url, { building_name: null }, 400);
+  await patch(url, { is_active: 'maybe' }, 400);
+  await post('/buildings', { building_code: 'x'.repeat(21), building_name: 'x' }, 400);
+  assert.deepEqual((await post('/buildings', {}, 400)).details.missing, ['building_code', 'building_name']);
+});
+
+// ---------- ห้อง ----------
+
+test('68 ห้องตัวอย่างมีผู้รับผิดชอบ และห้อง 8 ไม่มีอีเมล', async () => {
+  const rooms = (await get('/rooms')).data;
+  assert.equal(rooms.find((r) => r.room_id === 1).contact_email, 'room-a-0301@example.test');
+  const { data } = await get('/rooms/8');
+  assert.deepEqual([data.contact_name, data.contact_email, data.contact_phone], [null, null, null]);
+});
+test('69 สร้างห้อง ค่าตั้งต้นและผู้รับผิดชอบ', async () => {
+  const contact = { contact_name: 'ผู้ดูแล', contact_email: 'r@example.test', contact_phone: '043-111-222' };
+  const room = await createRoom('R1', { ...contact, floor: -1 });
+  assert.deepEqual(room, (await get(`/rooms/${room.room_id}`)).data);
+  const { building_code, floor, room_type, requires_approval, open_time, close_time, is_active, amenities } = room;
+  assert.deepEqual(
+    { building_code, floor, room_type, requires_approval, open_time, close_time, is_active, amenities },
+    {
+      building_code: 'BLD-A', floor: -1, room_type: 'MEETING', requires_approval: false,
+      open_time: '08:00:00', close_time: '18:00:00', is_active: true, amenities: [],
+    },
+  );
+  assert.equal(room.contact_email, contact.contact_email);
+
+  const cleared = await patch(`/rooms/${room.room_id}`, { contact_name: null, contact_email: null, contact_phone: null }, 200);
+  assert.deepEqual(
+    [cleared.data.room.contact_name, cleared.data.room.contact_email, cleared.data.room.contact_phone],
+    [null, null, null],
+  );
+});
+test('70 ห้อง ข้อมูลผิด', async () => {
+  const base = { building_id: 1, room_code: code('R2'), room_name: 'x', floor: 1, capacity: 5 };
+  assert.match((await post('/rooms', { ...base, open_time: '10:00', close_time: '10:00' }, 400)).error, /close_time/);
+  assert.deepEqual((await post('/rooms', { ...base, building_id: 999999 }, 400)).details, { field: 'building_id' });
+  await post('/rooms', { ...base, contact_email: 'ไม่ใช่อีเมล' }, 400);
+  await post('/rooms', { ...base, contact_phone: '0'.repeat(21) }, 400);
+  await post('/rooms', { ...base, capacity: 0 }, 400);
+  await post('/rooms', { ...base, floor: 1.5 }, 400);
+  await post('/rooms', { ...base, room_type: 'KITCHEN' }, 400);
+  await post('/rooms', { room_code: 'x' }, 400);
+
+  const url = `/rooms/${(await createRoom('R2')).room_id}`;
+  await post('/rooms', base, 409);
+  await patch(url, { open_time: '19:00' }, 400);
+  await patch(url, { building_id: 999999 }, 400);
+  await patch(url, { room_id: 5 }, 400);
+  await patch(url, {}, 400);
+  await patch('/rooms/999999', { room_name: 'x' }, 404);
+  const { data } = await patch(url, { building_id: 2, room_name: 'ย้ายอาคาร' }, 200);
+  assert.deepEqual([data.room.building_code, data.room.room_name], ['BLD-B', 'ย้ายอาคาร']);
+});
+test('71 affected_bookings ครบ 3 เงื่อนไข และไม่ยกเลิกการจองให้', async () => {
+  const { room_id } = await createRoom('R3', { capacity: 20 });
+  const slot = async (from, to, people) =>
+    (await book('01-20', from, to, { room_id, attendee_count: people })).booking_id;
+  const early = await slot('08:00', '09:00', 5);
+  const big = await slot('10:00', '11:00', 15);
+  const late = await slot('17:00', '18:00', 5);
+  const cancelled = await slot('12:00', '13:00', 15);
+  await post(`/bookings/${cancelled}/cancel`, BY, 200);
+  // การจองที่ผ่านไปแล้วสร้างผ่าน API ไม่ได้ จึงใส่ตรงในฐานทดสอบ
+  await query(
+    `INSERT INTO bookings (booking_no, room_id, organizer_name, organizer_email, title,
+                           start_at, end_at, attendee_count, status)
+     VALUES ('TEST-PAST', $1, 'x', $2, 'x', '2020-01-06 08:00+07', '2020-01-06 18:00+07', 20, 'CONFIRMED')`,
+    [room_id, EMAIL],
+  );
+  const affected = async (body) =>
+    (await patch(`/rooms/${room_id}`, body, 200)).data.affected_bookings.map((b) => b.booking_id);
+
+  assert.deepEqual(await affected({ room_name: 'ชื่อใหม่' }), []);
+  assert.deepEqual(await affected({ capacity: 15 }), []);
+  assert.deepEqual(await affected({ capacity: 10 }), [big]);
+  assert.deepEqual(await affected({ capacity: 20, open_time: '09:00' }), [early]);
+  assert.deepEqual(await affected({ open_time: '08:00', close_time: '17:30' }), [late]);
+  assert.deepEqual(await affected({ close_time: '18:00', is_active: false }), [early, big, late]);
+  assert.deepEqual(await affected({ room_name: 'ปิดอยู่แต่แก้แค่ชื่อ' }), []);
+  assert.equal((await get(`/bookings/${early}`)).data.status, 'CONFIRMED');
+});
+
+// ---------- อุปกรณ์ ----------
+
+test('72 สร้างและแก้อุปกรณ์ แต่แก้ amenity_code ไม่ได้', async () => {
+  const amenity_code = `${AMENITY_PREFIX}LASER`;
+  const { data } = await post('/amenities', { amenity_code, amenity_name: 'เลเซอร์' }, 201);
+  assert.deepEqual([data.amenity_code, data.is_active], [amenity_code, true]);
+  const url = `/amenities/${data.amenity_id}`;
+  const updated = (await patch(url, { amenity_name: 'พอยน์เตอร์', is_active: false }, 200)).data;
+  assert.deepEqual([updated.amenity_name, updated.is_active], ['พอยน์เตอร์', false]);
+  await patch(url, { amenity_code: 'X' }, 400);
+  await patch(url, {}, 400);
+  await patch('/amenities/999999', { amenity_name: 'x' }, 404);
+  await post('/amenities', { amenity_code, amenity_name: 'x' }, 409);
+  await post('/amenities', { amenity_code: 'test-lower', amenity_name: 'x' }, 400);
+});
+test('73 PUT อุปกรณ์ของห้องแทนทั้งชุด', async () => {
+  const { room_id } = await createRoom('R4');
+  const url = `/rooms/${room_id}/amenities`;
+  const first = await put(url, { amenities: [{ amenity_id: 4 }, { amenity_id: 1, quantity: 2, note: 'จอซ้าย-ขวา' }] }, 200);
+  assert.deepEqual(first.data, [
+    { amenity_id: 1, amenity_code: 'PROJECTOR', amenity_name: 'โปรเจกเตอร์', quantity: 2, note: 'จอซ้าย-ขวา' },
+    { amenity_id: 4, amenity_code: 'WHITEBOARD', amenity_name: 'ไวท์บอร์ด', quantity: 1, note: null },
+  ]);
+  const ids = async () => (await get(`/rooms/${room_id}`)).data.amenities.map((a) => a.amenity_id);
+  await put(url, { amenities: [{ amenity_id: 2 }] }, 200);
+  assert.deepEqual(await ids(), [2]);
+
+  await put(url, { amenities: [{ amenity_id: 1 }, { amenity_id: 1 }] }, 400);
+  await put(url, { amenities: [{ amenity_id: 1 }, { amenity_id: 999999 }] }, 400);
+  await put(url, { amenities: [{ quantity: 1 }] }, 400);
+  await put(url, { amenities: 'x' }, 400);
+  await put(url, {}, 400);
+  assert.deepEqual(await ids(), [2], 'ล้มแล้วของเดิมต้องไม่เปลี่ยน');
+
+  assert.deepEqual((await put(url, { amenities: [] }, 200)).data, []);
+  assert.deepEqual(await ids(), []);
+  await put('/rooms/999999/amenities', { amenities: [] }, 404);
+});
+test('74 GET /rooms?include=amenities', async () => {
+  const { room_id } = await createRoom('R5');
+  const plain = (await get('/rooms')).data;
+  const full = (await get('/rooms?include=amenities')).data;
+  assert.ok(plain.every((r) => !('amenities' in r)));
+  assert.deepEqual(full.map(({ amenities, ...room }) => room), plain);
+  assert.deepEqual(full.find((r) => r.room_id === room_id).amenities, []);
+  for (const id of [1, 4]) {
+    assert.deepEqual(full.find((r) => r.room_id === id), (await get(`/rooms/${id}`)).data);
+  }
+  assert.deepEqual(roomIds(await get('/rooms?include=amenities&amenity=PROJECTOR,SOUND_SYSTEM')), [4, 6]);
+  await get('/rooms?include=bookings', 400);
+});
+
+// ---------- migration ----------
+
+test('75 รัน migration ซ้ำได้ และไม่ทับค่าที่ใส่เอง', async () => {
+  const { room_id } = await createRoom('R6');
+  const snapshot = async () => (await query('SELECT * FROM rooms ORDER BY room_id')).rows;
+  const beforeRun = await snapshot();
+  const script = path.join(__dirname, '..', 'scripts', 'migrate-db.js');
+  for (let round = 0; round < 2; round += 1) execFileSync(process.execPath, [script, '--test']);
+  assert.deepEqual(await snapshot(), beforeRun);
+  assert.equal((await get(`/rooms/${room_id}`)).data.contact_email, null);
 });

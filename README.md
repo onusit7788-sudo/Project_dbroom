@@ -26,7 +26,7 @@
 Postman / เว็บ / แอป
         |   ส่งคำขอ HTTP + JSON
         v
-API (Node.js + Express)   http://localhost:3000/api
+API (Node.js + Express)   http://localhost:3001/api
         |   ตรวจข้อมูล แล้วสั่งงานด้วย SQL
         v
 PostgreSQL                ฐานข้อมูล room_booking_db
@@ -41,6 +41,8 @@ PostgreSQL                ฐานข้อมูล room_booking_db
 | จองซ้ำเป็นชุด | รายวัน รายสัปดาห์ หรือรายเดือน |
 | ปิดห้องชั่วคราว | เช่น ช่วงซ่อมบำรุง ระหว่างนั้นจะจองไม่ได้ |
 | ประวัติ | เก็บว่าใครทำอะไรกับการจองเมื่อไร |
+| จัดการข้อมูลหลัก | เพิ่มและแก้อาคาร ห้อง อุปกรณ์ และผู้รับผิดชอบห้อง |
+| เชื่อมระบบอื่น | เรียกด้วย API key และผูกการจองกับระบบต้นทางด้วย `external_ref` |
 
 ### สถานะของการจอง
 
@@ -88,9 +90,16 @@ Copy-Item .env.example .env
 
 เปิดไฟล์ `.env` แล้วใส่รหัสผ่านของ `postgres` ที่ `PGPASSWORD` (ถ้ารหัสมี `#` หรือเว้นวรรค ให้ครอบด้วย `'` เช่น `'abc#123'`)
 
+จากนั้นสร้าง API key แล้วใส่ที่ `API_KEYS` ถ้าไม่ใส่ API จะไม่เปิด
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
 | ค่า | ค่าเริ่มต้น | ความหมาย |
 |---|---|---|
-| `PORT` | `3000` | พอร์ตของ API |
+| `PORT` | `3001` | พอร์ตของ API |
+| `API_KEYS` | ว่าง | **ต้องใส่เอง** ใส่หลายคีย์ได้ คั่นด้วย `,` |
 | `PGHOST`, `PGPORT` | `localhost`, `5432` | ที่อยู่ของ PostgreSQL |
 | `PGUSER` | `postgres` | ชื่อผู้ใช้ฐานข้อมูล |
 | `PGPASSWORD` | ว่าง | **ต้องใส่เอง** |
@@ -105,7 +114,13 @@ Copy-Item .env.example .env
 npm run db:setup
 ```
 
-คำสั่งนี้สร้างฐาน `room_booking_db` ตาราง และข้อมูลตัวอย่างให้ รันซ้ำได้ ถ้ามีตารางครบแล้วจะไม่แก้ข้อมูลเดิม
+คำสั่งนี้สร้างฐาน `room_booking_db` ตาราง และข้อมูลตัวอย่างให้ รันซ้ำได้ ถ้ามีตารางครบแล้วจะใช้ข้อมูลเดิมต่อ
+
+**ถ้ามีฐานรุ่นเก่าอยู่แล้ว** ให้รันคำสั่งนี้หลังอัปเดตโค้ด จะเพิ่มคอลัมน์ใหม่โดยไม่ลบข้อมูลเดิม และรันซ้ำได้
+
+```powershell
+npm run db:migrate
+```
 
 <details>
 <summary>ถ้าต้องการสร้างเองด้วย psql</summary>
@@ -117,7 +132,7 @@ createdb -U postgres -E UTF8 room_booking_db
 psql -U postgres -d room_booking_db -f database/room_booking.sql
 ```
 
-ไฟล์ SQL ให้รัน**ครั้งเดียว**ต่อฐาน
+ไฟล์ SQL ให้รัน**ครั้งเดียว**ต่อฐาน แล้วรัน `npm run db:migrate` ต่อ
 
 </details>
 
@@ -127,15 +142,23 @@ psql -U postgres -d room_booking_db -f database/room_booking.sql
 npm start
 ```
 
-ต้องขึ้นว่า `API พร้อมใช้งานที่ http://localhost:3000/api` ให้เปิดหน้าต่างนี้ค้างไว้ และกด `Ctrl+C` เมื่อต้องการหยุด
+ต้องขึ้นว่า `API พร้อมใช้งานที่ http://localhost:3001/api` ให้เปิดหน้าต่างนี้ค้างไว้ และกด `Ctrl+C` เมื่อต้องการหยุด
 
-ตรวจผลโดยเปิด <http://localhost:3000/api/health> ในเบราว์เซอร์ ต้องได้
+ตรวจผลโดยเปิด <http://localhost:3001/api/health> ในเบราว์เซอร์ ต้องได้
 
 ```json
 {"data":{"status":"ok","database":"ok"}}
 ```
 
 ครั้งต่อไปใช้แค่ `npm start`
+
+### 2.5 API key
+
+ทุกคำขอต้องส่ง header `x-api-key` ยกเว้น `GET /api/health` ถ้าไม่ส่งหรือคีย์ผิดจะได้ `401`
+
+- **ให้คีย์แยกกันแต่ละระบบ** ใส่คั่นด้วย `,` เช่น `API_KEYS=คีย์ของระบบแรก,คีย์ของระบบที่สอง`
+- **เปลี่ยนคีย์:** ใส่คีย์ใหม่เพิ่มแล้วเปิด API ใหม่ ให้ฝั่งเรียกเปลี่ยนไปใช้คีย์ใหม่ แล้วค่อยลบคีย์เก่า
+- **ปิดการตรวจตอนพัฒนา:** ใส่ `API_AUTH=off` ใน `.env` ห้ามใช้กับระบบจริง
 
 ---
 
@@ -145,20 +168,23 @@ npm start
 
 1. เปิด API ด้วย `npm start`
 2. ใน Postman กด **Import** แล้วเลือก `postman/room-booking-api.postman_collection.json`
-3. เปิด **Room Booking API** แล้วกด **Send** ทีละคำขอจากบนลงล่าง หรือกด **Run** เพื่อยิงทั้งหมด
+3. เปิด **Room Booking API** → แท็บ **Variables** แล้วใส่คีย์ที่ `apiKey`
+4. กด **Send** ทีละคำขอจากบนลงล่าง หรือกด **Run** เพื่อยิงทั้งหมด
 
-Collection มี 35 คำขอ ครบทุก endpoint รวมกรณีที่ต้อง error ส่วนวันที่และเลข id จะใส่ให้อัตโนมัติ
+Collection มี 52 คำขอ ครบทุก endpoint รวมกรณีที่ต้อง error ส่วนวันที่และเลข id จะใส่ให้อัตโนมัติ
 
-> คำขอเหล่านี้บันทึกลงฐานที่ตั้งใน `PGDATABASE` จริง หลังรันจะเหลือประวัติการจองทดสอบอยู่ แต่ไม่กันเวลาห้อง
+> คำขอเหล่านี้บันทึกลงฐานที่ตั้งใน `PGDATABASE` จริง หลังรันจะเหลือประวัติการจองทดสอบอยู่ แต่ไม่กันเวลาห้อง และเหลืออาคาร ห้อง อุปกรณ์รหัส `PM...` ที่ปิดใช้งานแล้ว
 
 ### วิธีที่ 2: เรียกเอง
 
-ลิงก์แบบ GET เปิดในเบราว์เซอร์ได้เลย เช่น
+ต้องส่ง API key จึงเปิดลิงก์ในเบราว์เซอร์ตรงๆ ไม่ได้ ตัวอย่างใน PowerShell
 
-- <http://localhost:3000/api/rooms>
-- <http://localhost:3000/api/bookings>
+```powershell
+$headers = @{ 'x-api-key' = 'ใส่คีย์ของคุณ' }
+(Invoke-RestMethod http://localhost:3001/api/rooms -Headers $headers).data
+```
 
-ตัวอย่างจองห้อง: ส่ง `POST http://localhost:3000/api/bookings` พร้อม body แบบ JSON (ต้องเป็นวันเวลาในอนาคต)
+ตัวอย่างจองห้อง: ส่ง `POST http://localhost:3001/api/bookings` พร้อม header `x-api-key` และ body แบบ JSON (ต้องเป็นวันเวลาในอนาคต)
 
 ```json
 {
@@ -216,11 +242,16 @@ Collection มี 35 คำขอ ครบทุก endpoint รวมกรณ
 
 - การเพิ่มช่วงปิดห้อง**ไม่ยกเลิก**การจองที่มีอยู่แล้วให้ แต่คืนรายการที่ทับใน `affected_bookings` เพื่อให้ไปจัดการต่อ
 
+**แก้ข้อมูลห้อง**
+
+- การลดความจุ เปลี่ยนเวลาเปิด–ปิด หรือปิดใช้งานห้อง**ไม่ยกเลิก**การจองเดิมให้เช่นกัน แต่คืนการจองที่ยังไม่เริ่มและไม่ผ่านกฎใหม่ใน `affected_bookings`
+- ลบอาคาร ห้อง และอุปกรณ์ไม่ได้ เพราะมีการจองอ้างอิงอยู่ ให้ใช้ `is_active: false` แทน
+
 ---
 
 ## 5. Endpoint ทั้งหมด
 
-ทุก path ต่อท้าย `http://localhost:3000/api` เครื่องหมาย `*` คือต้องส่ง และ `:id` คือเลขของรายการนั้น
+ทุก path ต่อท้าย `http://localhost:3001/api` เครื่องหมาย `*` คือต้องส่ง และ `:id` คือเลขของรายการนั้น
 
 ### ข้อมูลพื้นฐาน
 
@@ -229,28 +260,57 @@ Collection มี 35 คำขอ ครบทุก endpoint รวมกรณ
 | GET | `/health` | ตรวจว่า API และฐานข้อมูลทำงาน |
 | GET | `/buildings` | อาคารทั้งหมด |
 | GET | `/buildings/:id` | อาคารตาม id |
+| POST | `/buildings` | เพิ่มอาคาร |
+| PATCH | `/buildings/:id` | แก้อาคาร |
 | GET | `/amenities` | อุปกรณ์ทั้งหมด |
+| POST | `/amenities` | เพิ่มอุปกรณ์ |
+| PATCH | `/amenities/:id` | แก้อุปกรณ์ (แก้ `amenity_code` ไม่ได้) |
+
+- อาคาร: `building_code*, building_name*, address, total_floors, is_active`
+- อุปกรณ์: `amenity_code*` (ใช้ได้เฉพาะ `A-Z`, `0-9`, `_`), `amenity_name*, description, is_active`
+- `*` ใช้กับการเพิ่ม ส่วน PATCH ส่งเฉพาะฟิลด์ที่ต้องการแก้อย่างน้อย 1 ฟิลด์
 
 ### ห้องประชุม
 
 | Method | Path | ใช้ทำอะไร | ค่าที่ส่งใน URL |
 |---|---|---|---|
-| GET | `/rooms` | รายการห้อง | `building_id, min_capacity, room_type, amenity, active` |
+| GET | `/rooms` | รายการห้อง | `building_id, min_capacity, room_type, amenity, active, include` |
 | GET | `/rooms/available` | ห้องที่ว่างในช่วงเวลา | `start_at*, end_at*, capacity` |
 | GET | `/rooms/:id` | รายละเอียดห้องและอุปกรณ์ | |
 | GET | `/rooms/:id/schedule` | ตารางห้องในหนึ่งวัน | `date*` |
+| POST | `/rooms` | เพิ่มห้อง | |
+| PATCH | `/rooms/:id` | แก้ห้อง คืน `room` และ `affected_bookings` | |
+| PUT | `/rooms/:id/amenities` | กำหนดอุปกรณ์ของห้องแทนทั้งชุด | |
 
 - `room_type`: `MEETING`, `BOARDROOM`, `TRAINING`, `HUDDLE`, `AUDITORIUM`
 - `active`: `true` หรือ `false`
 - `amenity`: ใช้ `amenity_code` หลายค่าคั่นด้วย `,` เช่น `PROJECTOR,WHITEBOARD` จะได้เฉพาะห้องที่มีครบ
+- `include`: ใส่ `amenities` เพื่อให้ทุกห้องมีรายการอุปกรณ์มาด้วยในคำขอเดียว
+
+ข้อมูลที่ส่งใน body
+
+| ฟิลด์ของห้อง | ความหมาย |
+|---|---|
+| `building_id*, room_code*, room_name*, floor*, capacity*` | `floor` เป็น 0 หรือติดลบได้สำหรับชั้นใต้ดิน |
+| `room_type` | ค่าเริ่มต้น `MEETING` |
+| `requires_approval`, `is_active` | ค่าเริ่มต้น `false` และ `true` |
+| `open_time`, `close_time` | ค่าเริ่มต้น `08:00` และ `18:00` |
+| `contact_name, contact_email, contact_phone` | ผู้รับผิดชอบห้อง ไม่บังคับ ล้างด้วย `null` ได้ |
+| `description` | ไม่บังคับ ล้างด้วย `null` ได้ |
+
+ตัวอย่างกำหนดอุปกรณ์ของห้อง (ส่ง `[]` เพื่อล้างทั้งหมด)
+
+```json
+{ "amenities": [{ "amenity_id": 1, "quantity": 2, "note": "จอซ้าย-ขวา" }, { "amenity_id": 4 }] }
+```
 
 ### การจอง
 
 | Method | Path | ใช้ทำอะไร | ข้อมูลที่ส่ง |
 |---|---|---|---|
-| GET | `/bookings` | ค้นหาการจอง | ใน URL: `room_id, status, organizer_email, from, to, page, limit` |
+| GET | `/bookings` | ค้นหาการจอง | ใน URL: `room_id, status, organizer_email, external_ref, from, to, page, limit` |
 | GET | `/bookings/:id` | รายละเอียดพร้อมประวัติ | |
-| POST | `/bookings` | จองห้อง | `room_id*, organizer_name*, organizer_email*, title*, start_at*, end_at*, attendee_count, organizer_phone, description` |
+| POST | `/bookings` | จองห้อง | `room_id*, organizer_name*, organizer_email*, title*, start_at*, end_at*, attendee_count, organizer_phone, description, external_ref` |
 | PATCH | `/bookings/:id` | แก้ไข | `performed_by*` และฟิลด์ของการจองอย่างน้อย 1 ฟิลด์ |
 | POST | `/bookings/:id/approve` | อนุมัติ | `performed_by*, review_note` |
 | POST | `/bookings/:id/reject` | ปฏิเสธ | `performed_by*, review_note` |
@@ -260,6 +320,7 @@ Collection มี 35 คำขอ ครบทุก endpoint รวมกรณ
 - `from`, `to` คือวันที่ประชุม นับรวมวัน `to` ด้วย
 - `limit` ค่าเริ่มต้น 20 สูงสุด 100
 - `performed_by` คือชื่อผู้ทำรายการ ใช้บันทึกประวัติ
+- `external_ref` คือรหัสอ้างอิงของระบบที่มาจอง เช่น `event-hub:pid:1234` ยาวไม่เกิน 100 ตัวอักษร ซ้ำกันได้ ใส่ได้ตอนสร้างเท่านั้น และค้นแบบตรงทั้งข้อความ (ตัวพิมพ์เล็กใหญ่มีผล)
 
 ### การจองซ้ำเป็นชุด
 
@@ -278,6 +339,7 @@ Collection มี 35 คำขอ ครบทุก endpoint รวมกรณ
 | `interval_value` | เว้นทุกกี่วัน/สัปดาห์/เดือน ค่าเริ่มต้น 1 |
 | `by_weekday` | ใช้กับ `WEEKLY` เท่านั้น เช่น `MO,WE` ไม่ส่ง = วันเดียวกับ `start_date` |
 | `attendee_count, organizer_phone, description` | ไม่บังคับ |
+| `external_ref` | ไม่บังคับ เก็บทั้งที่ชุดและทุกการจองในชุด |
 
 ตัวอย่าง: ทุกวันจันทร์และพุธ รวม 6 ครั้ง
 
@@ -334,6 +396,7 @@ Collection มี 35 คำขอ ครบทุก endpoint รวมกรณ
 | `201` | สร้างรายการใหม่แล้ว |
 | `204` | ลบแล้ว ไม่มีเนื้อหาตอบกลับ |
 | `400` | ข้อมูลที่ส่งไม่ครบ ผิดรูปแบบ หรือผิดกฎ เช่น คนเกินความจุ |
+| `401` | ไม่ได้ส่ง API key หรือคีย์ผิด ดู `details.reason` |
 | `404` | ไม่พบรายการ หรือพิมพ์ path ผิด |
 | `409` | ขัดกับสถานะปัจจุบัน เช่น ห้องไม่ว่าง ห้องปิด หรือยกเลิกไปแล้ว |
 | `500` | ข้อผิดพลาดภายใน ดูรายละเอียดในหน้าต่างที่รัน `npm start` |
@@ -368,18 +431,22 @@ Collection มี 35 คำขอ ครบทุก endpoint รวมกรณ
 ```text
 Project_dbroom/
 ├── database/room_booking.sql   สร้างตาราง กฎ และข้อมูลตัวอย่าง
-├── scripts/setup-db.js         สร้างฐานข้อมูล (npm run db:setup)
+├── database/migrations/        ส่วนที่เพิ่มภายหลัง รันซ้ำได้ทุกไฟล์
+├── scripts/
+│   ├── setup-db.js             สร้างฐานข้อมูล (npm run db:setup)
+│   └── migrate-db.js           ปรับฐานเดิมให้เป็นรุ่นล่าสุด (npm run db:migrate)
 ├── postman/                    Collection สำหรับ import เข้า Postman
 ├── src/
 │   ├── server.js               จุดเริ่มต้น อ่าน .env และเปิดพอร์ต
 │   ├── app.js                  รวมเส้นทาง API และจัดการ error
+│   ├── auth.js                 ตรวจ API key
 │   ├── db.js                   เชื่อมต่อ PostgreSQL
 │   ├── db-check.js             ตรวจฐานข้อมูลและบอกวิธีแก้
 │   ├── validate.js             ตรวจข้อมูลที่ส่งเข้ามา
 │   ├── errors.js               แปลง error เป็น status และข้อความไทย
 │   ├── routes/                 รับคำขอแต่ละกลุ่ม
-│   │   ├── catalog.js          health อาคาร อุปกรณ์
-│   │   ├── rooms.js            ห้อง
+│   │   ├── catalog.js          health อาคาร อุปกรณ์ (อ่าน เพิ่ม แก้)
+│   │   ├── rooms.js            ห้อง และอุปกรณ์ของห้อง
 │   │   ├── bookings.js         การจอง
 │   │   ├── recurrence.js       จองซ้ำเป็นชุด
 │   │   └── blackouts.js        ช่วงปิดห้อง
@@ -395,11 +462,13 @@ Project_dbroom/
 
 **ถ้าจะแก้โค้ด:** `src/errors.js` แยกสาเหตุจากข้อความใน `fn_validate_booking` ถ้าแก้ข้อความใน SQL ต้องแก้ไฟล์นี้ด้วย
 
+**ถ้าจะเพิ่มคอลัมน์:** อย่าแก้ `room_booking.sql` ให้เพิ่มไฟล์ใหม่ใน `database/migrations/` โดยขึ้นต้นด้วยเลขถัดไปและเขียนให้รันซ้ำได้ แล้วเพิ่มชื่อคอลัมน์ใน `MIGRATED_COLUMNS` ของ `src/db-check.js`
+
 ---
 
 ## 9. ชุดทดสอบอัตโนมัติ
 
-มี 57 กรณี ใช้ฐานข้อมูลแยกจากฐานจริง สร้างครั้งเดียวด้วย
+มี 75 กรณี ใช้ฐานข้อมูลแยกจากฐานจริง สร้างครั้งเดียวด้วย
 
 ```powershell
 npm run db:setup:test
@@ -421,10 +490,13 @@ npm test
 |---|---|
 | `เปิด API ไม่ได้ เพราะฐานข้อมูลไม่พร้อม` | ทำตามวิธีแก้ที่แสดงต่อท้ายข้อความ เช่น ใส่ `PGPASSWORD` หรือรัน `npm run db:setup` |
 | `createdb` หรือ `psql` is not recognized | ใช้ `npm run db:setup` แทน หรือรันบรรทัด `$env:Path` ในหัวข้อ 2.3 ให้เลขรุ่นตรงกับที่ติดตั้ง |
+| `ยังไม่ได้ตั้งค่า API_KEYS` | สร้างคีย์แล้วใส่ใน `.env` ตามหัวข้อ 2.2 |
+| `ยังเป็นรุ่นเก่า` | รัน `npm run db:migrate` |
+| `ไม่ได้รับอนุญาต` (401) | ยังไม่ได้ส่ง `x-api-key` หรือคีย์ไม่ตรงกับ `API_KEYS` ใน Postman ให้ใส่ที่ตัวแปร `apiKey` |
 | Postman ขึ้น `ECONNREFUSED` | API ไม่ได้เปิดอยู่ ให้รัน `npm start` |
 | `ไม่พบ endpoint ที่เรียก` | URL ไม่ครบหรือผิด เช่น เรียก `/api` เฉยๆ ต้องเป็น `/api/rooms` หรือใช้ Method ไม่ตรง |
 | `ฐานข้อมูลไม่พร้อมใช้งาน` (503) | ฐานข้อมูลหยุดทำงานหลังเปิด API แล้ว ดูสาเหตุในหน้าต่างที่รัน `npm start` |
-| `เปิดพอร์ต 3000 ไม่ได้` | มีโปรแกรมอื่นใช้พอร์ตอยู่ หรือเปิด API ซ้ำ ให้ปิดตัวเดิมหรือเปลี่ยน `PORT` |
+| `เปิดพอร์ต 3001 ไม่ได้` | มีโปรแกรมอื่นใช้พอร์ตอยู่ หรือเปิด API ซ้ำ ให้ปิดตัวเดิมหรือเปลี่ยน `PORT` |
 | แก้ `.env` แล้วไม่เปลี่ยน | กด `Ctrl+C` แล้วรัน `npm start` ใหม่ |
 | `ข้อมูลไม่ครบ` ทั้งที่ส่งแล้ว | ใน Postman ต้องเลือก Body → raw → **JSON** |
 | `จองเวลาที่ผ่านไปแล้วไม่ได้` | เปลี่ยน `start_at` เป็นวันเวลาในอนาคต |
@@ -433,7 +505,8 @@ npm test
 
 ## 11. ข้อจำกัดที่ควรรู้
 
-- **ไม่มีระบบล็อกอินและสิทธิ์** ใครที่เรียก API ได้ก็อนุมัติหรือยกเลิกได้ และ `performed_by` เชื่อตามที่ส่งมา จึงยังไม่ควรเปิดให้เข้าถึงจากอินเทอร์เน็ต
+- **ยังไม่มีระบบผู้ใช้และสิทธิ์รายคน** มีเพียง API key ต่อระบบ ใครมีคีย์ก็ทำได้ทุกอย่าง และ `performed_by` เชื่อตามที่ส่งมา ควรเรียกจากเซิร์ฟเวอร์เท่านั้น ห้ามใส่คีย์ในหน้าเว็บ และใช้ HTTPS ถ้าเรียกข้ามเครือข่าย
 - **ไม่มีการปิดการจองอัตโนมัติ** เมื่อประชุมจบต้องเรียก `/bookings/:id/complete` เอง
-- **ไม่มี endpoint เพิ่มหรือแก้อาคาร ห้อง และอุปกรณ์** ต้องแก้ในฐานข้อมูลโดยตรง
-- **ไม่มีการแจ้งเตือนทางอีเมล** อีเมลผู้จองเก็บไว้เป็นข้อมูลเท่านั้น
+- **ลบอาคาร ห้อง และอุปกรณ์ไม่ได้** ใช้ `is_active: false` แทน
+- **ไม่มีการแจ้งเตือนทางอีเมล** อีเมลผู้จองและผู้รับผิดชอบห้องเก็บไว้เป็นข้อมูลเท่านั้น
+- **ผู้รับผิดชอบห้องตัวอย่างเป็นข้อมูลจำลอง** (`@example.test`) ถ้าล้างอีเมลของห้องตัวอย่างแล้วรัน `db:migrate` ค่าจำลองจะกลับมา

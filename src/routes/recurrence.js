@@ -23,6 +23,7 @@ const FIELDS = {
   occurrence_count: v.smallint,
   start_time: v.time,
   end_time: v.time,
+  external_ref: v.maxText(100),
 };
 const REQUIRED = [
   'room_id', 'organizer_name', 'organizer_email', 'title',
@@ -66,13 +67,13 @@ router.post('/', async (req, res) => {
     const { rows: [series] } = await client.query(
       `INSERT INTO recurrence_series
          (room_id, organizer_name, organizer_email, title, frequency, interval_value, by_weekday,
-          start_date, end_date, occurrence_count, start_time, end_time)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          start_date, end_date, occurrence_count, start_time, end_time, external_ref)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
       [
         input.room_id, input.organizer_name, input.organizer_email, input.title, input.frequency,
         interval, weekdays?.join(',') ?? null, input.start_date, input.end_date,
-        input.occurrence_count, input.start_time, input.end_time,
+        input.occurrence_count, input.start_time, input.end_time, input.external_ref,
       ],
     );
 
