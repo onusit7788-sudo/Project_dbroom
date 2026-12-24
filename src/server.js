@@ -43,6 +43,7 @@ assertDatabaseReady().then(() => {
       process.exit(1);
     }
     console.log(`API พร้อมใช้งานที่ http://localhost:${port}/api`);
+    console.log(`เปิดดูในเบราว์เซอร์ที่ http://localhost:${port}`);
     startNotifier();
   });
 }, (err) => {

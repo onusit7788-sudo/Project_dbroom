@@ -59,6 +59,8 @@ async function stop() {
   await pool.end();
 }
 
+const origin = () => `http://127.0.0.1:${server.address().port}`;
+
 // apiKey: null คือไม่ส่ง header ส่วน token คือล็อกอินเป็นผู้ใช้ (ไม่ส่ง apiKey)
 // body เป็น string จะส่งดิบ ใช้ทดสอบ JSON ผิดรูปแบบ
 async function call(method, url, body, { token, apiKey = token ? null : API_KEY } = {}) {
@@ -66,7 +68,7 @@ async function call(method, url, body, { token, apiKey = token ? null : API_KEY 
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (apiKey !== null) headers['x-api-key'] = apiKey;
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`http://127.0.0.1:${server.address().port}/api${url}`, {
+  const res = await fetch(`${origin()}/api${url}`, {
     method,
     headers,
     body: typeof body === 'object' ? JSON.stringify(body) : body,
@@ -76,5 +78,5 @@ async function call(method, url, body, { token, apiKey = token ? null : API_KEY 
 }
 
 module.exports = {
-  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, USER_PREFIX, start, stop, call, query,
+  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, USER_PREFIX, start, stop, call, query, origin,
 };

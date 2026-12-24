@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
+    "setup": "node scripts/setup.js",
     "db:setup": "node scripts/setup-db.js",
     "db:setup:test": "node scripts/setup-db.js --test",
     "db:migrate": "node scripts/migrate-db.js",
