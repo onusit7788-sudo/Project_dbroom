@@ -15,7 +15,7 @@ const MIGRATED_COLUMNS = [
 function explainConnectionError(err) {
   const { PGHOST = 'localhost', PGPORT = '5432', PGUSER = '(ไม่ได้ตั้งค่า)' } = process.env;
   if (/password must be a (non-empty )?string/.test(err.message)) {
-    return 'ยังไม่ได้ใส่รหัสผ่าน ให้คัดลอก .env.example เป็น .env แล้วใส่ PGPASSWORD';
+    return 'ยังไม่ได้ใส่รหัสผ่าน ให้รัน npm run setup หรือใส่ PGPASSWORD ใน .env';
   }
   if (err.code === '28P01' || err.code === '28000') {
     return `PostgreSQL ไม่ยอมรับผู้ใช้ ${PGUSER} ให้ตรวจ PGUSER และ PGPASSWORD ใน .env `

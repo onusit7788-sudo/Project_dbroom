@@ -14,7 +14,7 @@ const MIGRATIONS_DIR = path.join(__dirname, '..', 'database', 'migrations');
 function targetDatabase() {
   const variable = process.argv.includes('--test') ? 'TEST_PGDATABASE' : 'PGDATABASE';
   const database = process.env[variable];
-  if (!database) throw new Error(`ยังไม่ได้ตั้งค่า ${variable} ให้คัดลอก .env.example เป็น .env ก่อน`);
+  if (!database) throw new Error(`ยังไม่ได้ตั้งค่า ${variable} ให้รัน npm run setup ก่อน`);
   if (variable === 'TEST_PGDATABASE' && !database.endsWith('_test')) {
     throw new Error('ชื่อฐานใน TEST_PGDATABASE ต้องลงท้ายด้วย _test');
   }

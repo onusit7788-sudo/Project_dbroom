@@ -102,9 +102,7 @@ function assertAuthConfigured() {
     console.warn('คำเตือน: ปิดการตรวจ API key อยู่ (API_AUTH=off) ใช้เฉพาะตอนพัฒนาเท่านั้น');
   } else if (!configuredKeys().length) {
     throw new Error(
-      'ยังไม่ได้ตั้งค่า API_KEYS ใน .env สร้างคีย์ด้วยคำสั่ง '
-      + `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" `
-      + 'แล้วใส่เป็น API_KEYS=<คีย์>',
+      'ยังไม่ได้ตั้งค่า API_KEYS ใน .env ให้รัน npm run setup ระบบจะสร้างคีย์ให้',
     );
   }
 }

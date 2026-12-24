@@ -8,8 +8,7 @@
 
 เครื่องที่จะติดตั้งใหม่
 
-- [ ] สร้าง `.env` ใส่ `PGPASSWORD` และ `API_KEYS` (README หัวข้อ 2.2)
-- [ ] ฐานใหม่ใช้ `npm run db:setup` ส่วนฐานเดิมให้สำรองก่อนแล้วรัน `npm run db:migrate`
+- [ ] ฐานใหม่ใช้ `npm run setup` (README หัวข้อ 2.2) ส่วนฐานเดิมให้สำรองก่อนแล้วรัน `npm run db:migrate`
 - [ ] สร้างผู้ดูแลคนแรกด้วย `npm run user:create` (README หัวข้อ 2.6)
 
 ก่อนเปิดใช้จริง

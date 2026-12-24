@@ -5,7 +5,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
-  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, USER_PREFIX, start, stop, call, query,
+  EMAIL, BLACKOUT_BY, CODE_PREFIX, AMENITY_PREFIX, USER_PREFIX, start, stop, call, query, origin,
 } = require('./helpers');
 const { processQueue } = require('../src/notifier');
 const { createUser } = require('../src/services/users');
@@ -41,6 +41,19 @@ const get = async (url, status = 200) => expectStatus(await call('GET', url), st
 const patch = async (url, body, status) => expectStatus(await call('PATCH', url, body), status);
 const book = async (...args) => (await post('/bookings', booking(...args), 201)).data;
 const roomIds = (res) => res.data.map((room) => room.room_id);
+
+// ---------- หน้าทดลองใช้ ----------
+
+test('88 เปิด /api ในเบราว์เซอร์ไปหน้าทดลองใช้ แต่ข้อมูลยังต้องมีคีย์', async () => {
+  const html = { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
+  const page = await fetch(`${origin()}/api`, { headers: html });
+  assert.equal(page.status, 200);
+  assert.equal(new URL(page.url).pathname, '/');
+  assert.match(await page.text(), /Room Booking API/);
+  // โปรแกรมอื่นที่เรียก /api และเบราว์เซอร์ที่เรียกข้อมูล ยังได้ 401
+  assert.equal((await fetch(`${origin()}/api`)).status, 401);
+  assert.equal((await fetch(`${origin()}/api/rooms`, { headers: html })).status, 401);
+});
 
 // ---------- อ่านข้อมูล ----------
 

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Room Booking API</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1>Room Booking API</h1>
+  <p id="health" role="status">กำลังตรวจสถานะ…</p>
+
+  <form id="form">
+    <label for="key">API key</label>
+    <p class="hint" id="key-hint">ค่าหลัง <code>API_KEYS=</code> ในไฟล์ <code>.env</code> ของเครื่องที่รัน API ถ้ามีหลายคีย์ให้ใส่คีย์เดียว</p>
+    <input id="key" type="password" autocomplete="off" spellcheck="false" aria-describedby="key-hint">
+    <div class="actions">
+      <button value="/api/rooms">ดูห้องประชุม</button>
+      <button value="/api/bookings">ดูการจอง</button>
+      <button value="/api/buildings">ดูอาคาร</button>
+      <button value="/api/amenities">ดูอุปกรณ์</button>
+    </div>
+  </form>
+
+  <section aria-live="polite">
+    <p id="message"></p>
+    <div class="table" id="result" tabindex="0" role="region" aria-label="ผลลัพธ์" hidden></div>
+  </section>
+
+  <p class="hint">หน้านี้ใช้ดูข้อมูลอย่างเดียว การจองและแก้ไขให้เรียกผ่าน Postman หรือโปรแกรมอื่นตาม README.md</p>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
