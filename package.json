@@ -14,6 +14,7 @@
     "db:setup:test": "node scripts/setup-db.js --test",
     "db:migrate": "node scripts/migrate-db.js",
     "db:migrate:test": "node scripts/migrate-db.js --test",
+    "db:sample-rooms": "node scripts/add-sample-rooms.js",
     "user:create": "node scripts/create-user.js",
     "test": "node --test test/api.test.js"
   },

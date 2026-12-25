@@ -155,6 +155,29 @@ test('20 นอกเวลาเปิด-ปิด 400', async () => {
     assert.match((await post('/bookings', booking('03-06', from, to), 400)).error, /เวลาเปิด-ปิด/);
   }
 });
+test('20ก จองต่อเนื่องข้ามคืน', async () => {
+  const { room_id } = await createRoom('N1');
+  const days = (from, to) => booking('06-01', '10:00', '11:00', { room_id, start_at: from, end_at: to });
+  const free = async (from, to, more = '') =>
+    roomIds(await get(`/rooms/available?start_at=${from}&end_at=${to}${more}`)).includes(room_id);
+  const [start, end] = [at('06-01', '10:00'), at('06-03', '10:00')];
+
+  assert.ok(await free(start, end));
+  const { data } = await post('/bookings', days(start, end), 201);
+  assert.equal(data.status, 'CONFIRMED');
+  assert.ok(!await free(at('06-02', '09:00'), at('06-02', '10:00')), 'วันกลางต้องไม่ว่าง');
+  await post('/bookings', days(at('06-02', '13:00'), at('06-02', '14:00')), 409);
+  await post('/bookings', days(at('06-03', '10:00'), at('06-03', '11:00')), 201);
+
+  // ส่วนหนึ่งของการจองข้ามคืนไม่ตรวจเวลาเปิด-ปิด
+  assert.ok(!await free(at('06-05', '20:00'), at('06-05', '23:00')));
+  assert.ok(await free(at('06-05', '20:00'), at('06-05', '23:00'), '&overnight=true'));
+
+  const off = await patch(`/rooms/${room_id}`, { allow_overnight: false }, 200);
+  assert.deepEqual(off.data.affected_bookings.map((b) => b.booking_id), [data.booking_id]);
+  assert.ok(!await free(at('06-07', '18:00'), at('06-08', '02:00')));
+  assert.match((await post('/bookings', days(at('06-07', '18:00'), at('06-08', '02:00')), 400)).error, /ข้ามคืน/);
+});
 test('21 ห้องปิดใช้งาน 409', async () => {
   const res = await post('/bookings', booking('03-07', '09:00', '10:00', { room_id: 8 }), 409);
   assert.match(res.error, /ปิดใช้งาน/);

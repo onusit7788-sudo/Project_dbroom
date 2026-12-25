@@ -1,7 +1,7 @@
 const COLUMNS = {
   '/api/rooms': {
     room_id: 'id', room_name: 'ห้อง', building_name: 'อาคาร', floor: 'ชั้น', capacity: 'ความจุ',
-    open_time: 'เปิด', close_time: 'ปิด', requires_approval: 'ต้องอนุมัติ', is_active: 'ใช้งานได้',
+    open_time: 'เปิด', close_time: 'ปิด', requires_approval: 'ต้องอนุมัติ', allow_overnight: 'จองข้ามคืนได้', is_active: 'ใช้งานได้',
   },
   '/api/bookings': {
     booking_no: 'เลขที่', title: 'หัวข้อ', room_id: 'id ห้อง', organizer_name: 'ผู้จอง',

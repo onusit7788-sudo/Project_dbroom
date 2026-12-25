@@ -22,15 +22,16 @@ const FIELDS = {
   contact_name: v.maxText(150),
   contact_email: v.maxEmail(150),
   contact_phone: v.maxText(20),
+  allow_overnight: v.bool,
 };
 const REQUIRED = ['building_id', 'room_code', 'room_name', 'floor', 'capacity'];
 const NULLABLE = ['description', 'contact_name', 'contact_email', 'contact_phone'];
 const DEFAULTS = {
   room_type: 'MEETING', requires_approval: false,
-  open_time: '08:00:00', close_time: '18:00:00', is_active: true,
+  open_time: '08:00:00', close_time: '18:00:00', is_active: true, allow_overnight: true,
 };
 // แก้ฟิลด์เหล่านี้แล้วการจองเดิมอาจไม่ผ่านกฎของห้อง
-const RULE_FIELDS = ['capacity', 'open_time', 'close_time', 'is_active'];
+const RULE_FIELDS = ['capacity', 'open_time', 'close_time', 'is_active', 'allow_overnight'];
 
 // รูปแบบเดียวกับ findAmenities แต่รวมเป็นอาร์เรย์ในแถวของห้อง
 const AMENITIES_COLUMN = `, COALESCE((
@@ -116,9 +117,10 @@ router.get('/', async (req, res) => {
 
 // ต้องประกาศก่อน /:id
 router.get('/available', async (req, res) => {
-  const { start_at, end_at, capacity } = v.read(
+  // overnight = true: ช่วงนี้เป็นส่วนหนึ่งของการจองข้ามคืน แม้ตัวมันเองจะจบในวันเดียวกัน
+  const { start_at, end_at, capacity, overnight } = v.read(
     req.query,
-    { start_at: v.timestamp, end_at: v.timestamp, capacity: v.integer },
+    { start_at: v.timestamp, end_at: v.timestamp, capacity: v.integer, overnight: v.boolean },
     ['start_at', 'end_at'],
   );
   v.assertTimeOrder(start_at, end_at);
@@ -128,10 +130,12 @@ router.get('/available', async (req, res) => {
      FROM rooms r
      WHERE r.is_active
        AND r.capacity >= $3::int
-       AND ($1::timestamptz AT TIME ZONE 'Asia/Bangkok')::date
-         = ($2::timestamptz AT TIME ZONE 'Asia/Bangkok')::date
-       AND ($1::timestamptz AT TIME ZONE 'Asia/Bangkok')::time >= r.open_time
-       AND ($2::timestamptz AT TIME ZONE 'Asia/Bangkok')::time <= r.close_time
+       AND CASE
+         WHEN $4::boolean OR ($1::timestamptz AT TIME ZONE 'Asia/Bangkok')::date
+           <> ($2::timestamptz AT TIME ZONE 'Asia/Bangkok')::date THEN r.allow_overnight
+         ELSE ($1::timestamptz AT TIME ZONE 'Asia/Bangkok')::time >= r.open_time
+          AND ($2::timestamptz AT TIME ZONE 'Asia/Bangkok')::time <= r.close_time
+       END
        AND NOT EXISTS (
          SELECT 1 FROM bookings b
          WHERE b.room_id = r.room_id AND b.status IN ('PENDING','CONFIRMED')
@@ -143,7 +147,7 @@ router.get('/available', async (req, res) => {
            AND tstzrange(x.start_at, x.end_at, '[)')
             && tstzrange($1::timestamptz, $2::timestamptz, '[)'))
      ORDER BY r.capacity, r.room_code`,
-    [start_at, end_at, capacity ?? 1],
+    [start_at, end_at, capacity ?? 1, overnight ?? false],
   );
   res.json({ data: rows });
 });
@@ -186,8 +190,8 @@ router.post('/', requireRole('ADMIN'), async (req, res) => {
     `INSERT INTO rooms
        (building_id, room_code, room_name, floor, capacity, room_type, description,
         requires_approval, open_time, close_time, is_active,
-        contact_name, contact_email, contact_phone)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        contact_name, contact_email, contact_phone, allow_overnight)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      RETURNING room_id`,
     Object.keys(FIELDS).map((field) => input[field]),
   ).catch(buildingNotFound);
@@ -201,10 +205,14 @@ async function findAffectedBookings(client, room) {
      WHERE room_id = $1 AND status IN ('PENDING','CONFIRMED') AND start_at > now()
        AND (NOT $2::boolean
          OR attendee_count > $3::int
-         OR (start_at AT TIME ZONE 'Asia/Bangkok')::time < $4::time
-         OR (end_at AT TIME ZONE 'Asia/Bangkok')::time > $5::time)
+         OR CASE
+           WHEN (start_at AT TIME ZONE 'Asia/Bangkok')::date
+             <> (end_at AT TIME ZONE 'Asia/Bangkok')::date THEN NOT $6::boolean
+           ELSE (start_at AT TIME ZONE 'Asia/Bangkok')::time < $4::time
+             OR (end_at AT TIME ZONE 'Asia/Bangkok')::time > $5::time
+         END)
      ORDER BY start_at, booking_id`,
-    [room.room_id, room.is_active, room.capacity, room.open_time, room.close_time],
+    [room.room_id, room.is_active, room.capacity, room.open_time, room.close_time, room.allow_overnight],
   );
   return rows;
 }
@@ -223,8 +231,8 @@ router.patch('/:id', requireRole('ADMIN'), async (req, res) => {
        SET building_id = $1, room_code = $2, room_name = $3, floor = $4, capacity = $5,
            room_type = $6, description = $7, requires_approval = $8, open_time = $9,
            close_time = $10, is_active = $11, contact_name = $12, contact_email = $13,
-           contact_phone = $14
-       WHERE room_id = $15`,
+           contact_phone = $14, allow_overnight = $15
+       WHERE room_id = $16`,
       [...Object.keys(FIELDS).map((field) => next[field]), id],
     ).catch(buildingNotFound);
 
