@@ -109,7 +109,7 @@ npm start
 | `PGHOST`, `PGPORT` | `localhost`, `5432` | ที่อยู่ของ PostgreSQL |
 | `PGUSER` | `postgres` | ชื่อผู้ใช้ฐานข้อมูล |
 | `PGPASSWORD` | `setup` ถามให้ | ถ้าแก้เองและมี `#` หรือเว้นวรรค ให้ครอบด้วย `'` |
-| `PGDATABASE` | `room_booking_db` | ฐานข้อมูลที่ API ใช้ |
+| `PGDATABASE` | `room_booking_db` | ฐานข้อมูลที่ API ใช้ เปลี่ยนชื่อได้ และใช้ฐานเดียวกับ msu-event-hub-backend ได้ |
 | `TEST_PGDATABASE` | `room_booking_test` | ฐานข้อมูลของชุดทดสอบ (หัวข้อ 9) |
 
 `.env` มีรหัสผ่าน ห้ามส่งต่อหรือนำขึ้น git ผู้ใช้แต่ละคนสร้างของตัวเองด้วย `npm run setup`
@@ -398,6 +398,8 @@ $headers = @{ 'x-api-key' = 'ใส่คีย์ของคุณ' }
 | GET | `/bookings/:id` | รายละเอียดพร้อมประวัติ | |
 | POST | `/bookings` | จองห้อง | `room_id*, organizer_name*, organizer_email*, title*, start_at*, end_at*, attendee_count, organizer_phone, description, external_ref` |
 | PATCH | `/bookings/:id` | แก้ไข | `performed_by*` และฟิลด์ของการจองอย่างน้อย 1 ฟิลด์ |
+| GET | `/bookings/busy` | การจองที่ยังใช้อยู่และทับช่วงเวลานี้ (ผู้ดูแลหรือ API key) | `start_at*, end_at*, room_id` |
+| POST | `/bookings/swap` | สลับห้องของการจองสองรายการ (สำเร็จทั้งคู่หรือไม่เปลี่ยนเลย) | `performed_by*, a*, b*` แต่ละตัวคือ `{ room_id*, booking_id หรือ series_id }` |
 | POST | `/bookings/:id/approve` | อนุมัติ | `performed_by*, review_note` |
 | POST | `/bookings/:id/reject` | ปฏิเสธ | `performed_by*, review_note` |
 | POST | `/bookings/:id/cancel` | ยกเลิก | `performed_by*, cancel_reason` |

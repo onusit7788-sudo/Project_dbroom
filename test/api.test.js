@@ -918,3 +918,51 @@ test('87 ไม่ได้ตั้งค่า webhook จะไม่มี�
   await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
   assert.deepEqual(await notificationsOf(b.booking_id), []);
 });
+
+// ---------- สลับห้อง และการจองที่ทับช่วงเวลา ----------
+
+test('90 สลับห้อง: จองเดียวกับชุดจองซ้ำที่เวลาทับกัน สำเร็จทั้งคู่ และไม่ส่ง webhook', async () => {
+  const one = await book('10-12', '09:00', '12:00', { room_id: 1 });
+  const { data: many } = await post('/recurrence-series', series({
+    room_id: 2, frequency: 'DAILY', start_date: day('10-12'), occurrence_count: 2, start_time: '10:00', end_time: '11:00',
+  }), 201);
+  const body = { ...BY, a: { room_id: 1, booking_id: one.booking_id }, b: { room_id: 2, series_id: many.series_id } };
+
+  const { data } = await post('/bookings/swap', body, 200);
+  assert.deepEqual(data.a.map((b) => [b.room_id, b.status]), [[2, 'CONFIRMED']]);
+  assert.deepEqual(data.b.map((b) => [b.room_id, b.status]), [[1, 'CONFIRMED'], [1, 'CONFIRMED']]);
+  assert.equal((await get(`/recurrence-series/${many.series_id}`)).data.room_id, 1);
+  const { data: after } = await get(`/bookings/${one.booking_id}`);
+  assert.deepEqual(after.logs.at(-1).changes, { room_id: { old: 1, new: 2 } });
+  assert.deepEqual(await notificationsOf(one.booking_id), []);
+
+  // ห้องที่ส่งมาไม่ตรงกับปัจจุบันแล้ว
+  assert.equal((await post('/bookings/swap', body, 409)).details.reason, 'room_changed');
+});
+
+test('91 สลับห้องที่อีกเวลาไม่ว่าง: ไม่มีอะไรเปลี่ยนเลย', async () => {
+  const a = await book('10-15', '09:00', '10:00', { room_id: 1 });
+  const b = await book('10-15', '13:00', '14:00', { room_id: 2 });
+  await book('10-15', '13:00', '14:00', { room_id: 1 }); // ขวางฝ่าย b
+  const body = { ...BY, a: { room_id: 1, booking_id: a.booking_id }, b: { room_id: 2, booking_id: b.booking_id } };
+  await post('/bookings/swap', body, 409);
+  for (const [x, room] of [[a, 1], [b, 2]]) {
+    const { data } = await get(`/bookings/${x.booking_id}`);
+    assert.deepEqual([data.room_id, data.status], [room, 'CONFIRMED']);
+  }
+  await post(`/bookings/${b.booking_id}/cancel`, BY, 200);
+  await post('/bookings/swap', body, 404);
+  await post('/bookings/swap', { ...body, a: { room_id: 1 } }, 400);
+  await post('/bookings/swap', { a: body.a, b: body.b }, 400);
+});
+
+test('92 การจองที่ทับช่วงเวลา เห็นชื่อผู้จอง และไม่รวมที่ยกเลิก', async () => {
+  const a = await book('10-18', '09:00', '10:00', { room_id: 1 });
+  const gone = await book('10-18', '11:00', '12:00', { room_id: 1 });
+  await post(`/bookings/${gone.booking_id}/cancel`, BY, 200);
+  const url = (from, to) => `/bookings/busy?${new URLSearchParams({ start_at: at('10-18', from), end_at: at('10-18', to), room_id: 1 })}`;
+  const { data } = await get(url('09:30', '12:00'));
+  assert.deepEqual(data.map((b) => [b.booking_id, b.organizer_email]), [[a.booking_id, EMAIL]]);
+  assert.deepEqual((await get(url('10:00', '11:00'))).data, []);
+  await get(url('11:00', '10:00'), 400);
+});

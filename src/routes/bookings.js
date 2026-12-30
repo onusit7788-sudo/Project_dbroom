@@ -62,6 +62,28 @@ router.get('/', async (req, res) => {
   res.json({ data: rows, pagination: { page, limit, total: total.rows[0].total } });
 });
 
+// การจองที่ยังกันห้องอยู่ (หรือใช้ห้องไปแล้ว) และทับช่วงเวลานี้แม้บางส่วน มีชื่อและอีเมลผู้จอง จึงให้เฉพาะผู้ดูแลและ API key
+const BUSY_LIMIT = 2000;
+router.get('/busy', requireRole('ADMIN'), async (req, res) => {
+  const { start_at, end_at, room_id } = v.read(
+    req.query,
+    { start_at: v.timestamp, end_at: v.timestamp, room_id: v.integer },
+    ['start_at', 'end_at'],
+  );
+  v.assertTimeOrder(start_at, end_at);
+  const { rows } = await query(
+    `SELECT booking_id, booking_no, series_id, room_id, title, organizer_name, organizer_email,
+            start_at, end_at, status, external_ref
+     FROM bookings
+     WHERE status IN ('PENDING','CONFIRMED','COMPLETED')
+       AND ($3::int IS NULL OR room_id = $3)
+       AND tstzrange(start_at, end_at, '[)') && tstzrange($1::timestamptz, $2::timestamptz, '[)')
+     ORDER BY start_at, booking_id LIMIT ${BUSY_LIMIT}`,
+    [start_at, end_at, room_id],
+  );
+  res.json({ data: rows });
+});
+
 router.get('/:id', async (req, res) => {
   const id = v.bigint(req.params.id, 'id');
   const { rows } = await query('SELECT * FROM bookings WHERE booking_id = $1', [id]);
@@ -80,6 +102,20 @@ router.post('/', async (req, res) => {
     req.actor,
   );
   res.status(201).json({ data: booking });
+});
+
+// สลับห้องของการจองสองรายการ: a และ b = { room_id (ห้องปัจจุบัน), booking_id หรือ series_id }
+function readSide(value, field) {
+  const side = v.read(value, { room_id: v.integer, booking_id: v.bigint, series_id: v.integer }, ['room_id']);
+  if (!side.booking_id === !side.series_id) {
+    throw new HttpError(400, `${field} ต้องมี booking_id หรือ series_id อย่างใดอย่างหนึ่ง`, { field });
+  }
+  return side;
+}
+router.post('/swap', requireRole('ADMIN'), async (req, res) => {
+  const performer = performerOf(req);
+  const { a, b } = v.read(req.body, { a: readSide, b: readSide }, ['a', 'b']);
+  res.json({ data: await service.swapRooms(a, b, performer) });
 });
 
 router.patch('/:id', async (req, res) => {
