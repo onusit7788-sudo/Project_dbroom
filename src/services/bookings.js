@@ -202,6 +202,53 @@ function changeStatus(id, actionName, performer, note) {
   });
 }
 
+// สลับห้องระหว่างการจองสองรายการ (แต่ละรายการคือการจองเดียวหรือชุดจองซ้ำ) เวลาของแต่ละฝ่ายไม่เปลี่ยน
+// ทำใน transaction เดียว: สำเร็จทั้งคู่หรือไม่เปลี่ยนเลย จึงไม่มีช่วงที่ห้องว่างให้คนอื่นจองแทรก
+// room_id ที่ส่งมาคือห้องที่ผู้เรียกเห็นอยู่ ไม่ตรงกับปัจจุบัน = มีคนเปลี่ยนไปแล้ว ไม่สลับ
+function swapRooms(first, second, performer) {
+  return withTransaction(async (client) => {
+    const { rows } = await client.query(
+      `SELECT *, start_at <= now() AS started FROM bookings
+       WHERE (booking_id = ANY($1::bigint[]) OR series_id = ANY($2::int[]))
+         AND status IN ('PENDING','CONFIRMED')
+       ORDER BY booking_id FOR UPDATE`,
+      [[first, second].map((s) => s.booking_id).filter(Boolean), [first, second].map((s) => s.series_id).filter(Boolean)],
+    );
+    const [mine, theirs] = [first, second].map((side) => {
+      const list = rows.filter((row) => (
+        side.series_id ? row.series_id === side.series_id : String(row.booking_id) === String(side.booking_id)));
+      if (!list.length) throw new HttpError(404, 'ไม่พบการจองที่ยังใช้อยู่');
+      if (list.some((row) => row.room_id !== side.room_id)) throw new HttpError(409, 'ห้องของการจองนี้เปลี่ยนไปแล้ว', { reason: 'room_changed' });
+      if (list.some((row) => row.started)) throw new HttpError(409, 'การจองเริ่มไปแล้ว สลับห้องไม่ได้', { reason: 'started' });
+      return list;
+    });
+    if (first.room_id === second.room_id) throw new HttpError(400, 'การจองทั้งสองใช้ห้องเดียวกันอยู่แล้ว');
+
+    for (const id of [first.room_id, second.room_id].sort((a, b) => a - b)) await lockRoom(client, id);
+
+    // พักสถานะฝ่ายแรกชั่วคราว เพราะฐานข้อมูลห้ามเวลาทับกันในห้องเดียวกันแม้เสี้ยววินาทีเดียว
+    const move = 'UPDATE bookings SET room_id = $2, status = $3 WHERE booking_id = $1 RETURNING *';
+    for (const row of mine) await client.query(move, [row.booking_id, row.room_id, 'CANCELLED']);
+
+    const result = { a: [], b: [] };
+    for (const [key, list, to] of [['b', theirs, first.room_id], ['a', mine, second.room_id]]) {
+      for (const row of list) {
+        const { rows: [updated] } = await client.query(move, [row.booking_id, to, row.status]);
+        await writeLog(client, {
+          bookingId: row.booking_id, action: 'UPDATED', from: row.status, to: row.status,
+          by: performer.name, userId: performer.userId, remark: 'สลับห้องกับการจองอื่น',
+          changes: { room_id: { old: row.room_id, new: to } },
+        });
+        result[key].push(updated);
+      }
+    }
+    for (const [side, to] of [[first, second.room_id], [second, first.room_id]]) {
+      if (side.series_id) await client.query('UPDATE recurrence_series SET room_id = $2 WHERE series_id = $1', [side.series_id, to]);
+    }
+    return result;
+  });
+}
+
 module.exports = {
-  lockRoom, initialStatus, lockMonths, insertBooking, createBooking, updateBooking, changeStatus,
+  lockRoom, initialStatus, lockMonths, insertBooking, createBooking, updateBooking, changeStatus, swapRooms,
 };
